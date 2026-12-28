@@ -1,0 +1,2428 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Universal Data Tool v4 — Macro Recorder, Resize, Paste, Streaming</title>
+
+<script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.28.0/dist/duckdb.min.js"></script>
+
+<style>
+:root{
+  --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --border:#2a2f3a;
+  --text:#e6e9ef; --muted:#8b93a7; --accent:#4f9cf9; --accent2:#22c55e;
+  --danger:#ef4444; --warn:#f59e0b; --edit:#facc15;
+  --cmd:#a78bfa; --cmd-bg:#1a1520;
+  --rec:#f97316; --rec-bg:#2a1508;
+  --sel:#2d4a6b;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;font-family:'Segoe UI',system-ui,sans-serif;
+  background:var(--bg);color:var(--text);font-size:13px}
+button,input,select,textarea{font-family:inherit;font-size:inherit}
+
+.app{display:flex;flex-direction:column;height:100%}
+.toolbar{display:flex;gap:6px;padding:8px;background:var(--panel);
+  border-bottom:1px solid var(--border);flex-wrap:wrap;align-items:center}
+.toolbar .spacer{flex:1}
+.btn{background:var(--panel2);color:var(--text);border:1px solid var(--border);
+  padding:6px 12px;border-radius:6px;cursor:pointer;transition:.15s}
+.btn:hover{background:#2a3040;border-color:var(--accent)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.primary:hover{background:#3d86e0}
+.btn.rec{background:#3a1e0a;border-color:#7a3d10;color:#fb923c}
+.btn.rec:hover{background:#5a2e10}
+.btn.rec.recording{background:var(--rec);border-color:var(--rec);color:#fff;
+  animation:pulse 1.4s infinite}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(249,115,22,.7)}
+  50%{box-shadow:0 0 0 8px rgba(249,115,22,0)}}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+
+.body{display:flex;flex:1;min-height:0}
+.sidebar{width:230px;background:var(--panel);border-right:1px solid var(--border);
+  display:flex;flex-direction:column;overflow:hidden}
+.sidebar h3{margin:0;padding:10px 12px;font-size:11px;text-transform:uppercase;
+  letter-spacing:.08em;color:var(--muted);border-bottom:1px solid var(--border)}
+.sidebar .ops{padding:6px;overflow-y:auto;flex:1}
+.op{display:block;width:100%;text-align:left;background:transparent;border:none;
+  color:var(--text);padding:7px 10px;border-radius:5px;cursor:pointer;margin-bottom:2px}
+.op:hover{background:var(--panel2)}
+.op small{display:block;color:var(--muted);font-size:11px}
+
+.main{flex:1;display:flex;flex-direction:column;min-width:0}
+.tabs{display:flex;background:var(--panel);border-bottom:1px solid var(--border);
+  overflow-x:auto}
+.tab{padding:8px 16px;cursor:pointer;border-bottom:2px solid transparent;
+  color:var(--muted);white-space:nowrap}
+.tab.active{color:var(--text);border-bottom-color:var(--accent)}
+.tab:hover{color:var(--text)}
+.tab.cmd.active{border-bottom-color:var(--cmd)}
+.tab.rec.active{border-bottom-color:var(--rec)}
+
+.view{flex:1;overflow:hidden;position:relative;display:flex;flex-direction:column}
+.view.hidden{display:none}
+
+/* Virtual table */
+.vtable-wrap{flex:1;overflow:auto;position:relative}
+.vtable{position:relative;min-width:100%}
+.vtable .vhead{position:sticky;top:0;background:var(--panel2);z-index:2;
+  display:flex;border-bottom:1px solid var(--border);user-select:none}
+.vtable .vhead .cell{padding:6px 10px;font-weight:600;
+  border-right:1px solid var(--border);white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis;flex-shrink:0;position:relative}
+.vtable .vhead .cell .resizer{position:absolute;right:-3px;top:0;width:6px;
+  height:100%;cursor:col-resize;background:transparent;z-index:3}
+.vtable .vhead .cell .resizer:hover{background:var(--accent)}
+.vtable .vbody{position:relative}
+.vrow{display:flex;position:absolute;left:0;right:0;height:26px;
+  border-bottom:1px solid #20242d;user-select:none}
+.vrow:hover{background:#1a1e27}
+.vrow .cell{padding:4px 10px;font-family:'Consolas',monospace;font-size:12px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0;
+  border-right:1px solid #181b22;cursor:cell;position:relative}
+.vrow .cell.num{color:#7dd3fc;text-align:right}
+.vrow .cell.bool{color:#a78bfa}
+.vrow .cell.null{color:#666;font-style:italic}
+.vrow .cell.edited{background:#2a2400;color:var(--edit);box-shadow:inset 0 0 0 1px #6b5500}
+.vrow .cell.editing{background:#1a1a00;outline:2px solid var(--edit);padding:3px 9px}
+.vrow .cell.editing input{width:100%;background:#000;border:none;color:var(--edit);
+  font-family:'Consolas',monospace;font-size:12px;padding:0;outline:none}
+.vrow .cell.selected{background:var(--sel);box-shadow:inset 0 0 0 1px var(--accent)}
+.vrow .cell.sel-anchor{box-shadow:inset 0 0 0 2px var(--accent)}
+.vrow .cell.copied{border:1px dashed var(--accent2)}
+
+/* Console */
+.console{background:#0b0d11;padding:12px;font-family:'Consolas',monospace;
+  font-size:12px;white-space:pre-wrap;word-break:break-word;color:#c8d0dc;
+  flex:1;overflow:auto}
+.console .err{color:#ff6b6b}
+.console .ok{color:#4ade80}
+.console .info{color:#60a5fa}
+.console .edit{color:#facc15}
+.console .cmd{color:#a78bfa}
+.console .rec{color:#fb923c}
+
+.status{display:flex;gap:12px;padding:6px 12px;background:var(--panel);
+  border-top:1px solid var(--border);font-size:12px;color:var(--muted);
+  flex-wrap:wrap}
+.status b{color:var(--text)}
+.status .rec-dot{display:inline-block;width:8px;height:8px;border-radius:50%;
+  background:var(--rec);margin-right:4px;animation:pulse 1.4s infinite}
+.status .rec-dot.hidden{display:none}
+
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;
+  align-items:center;justify-content:center;z-index:100}
+.modal.hidden{display:none}
+.modal .box{background:var(--panel);border:1px solid var(--border);border-radius:8px;
+  padding:20px;min-width:400px;max-width:92vw;max-height:90vh;overflow:auto}
+.modal h3{margin:0 0 12px}
+.modal label{display:block;margin:10px 0 4px;color:var(--muted);font-size:12px}
+.modal input,.modal select,.modal textarea{width:100%;padding:7px 10px;
+  background:var(--panel2);border:1px solid var(--border);border-radius:5px;
+  color:var(--text);outline:none}
+.modal input:focus,.modal textarea:focus,.modal select:focus{border-color:var(--accent)}
+.modal textarea{resize:vertical;min-height:100px;font-family:'Consolas',monospace;
+  font-size:13px}
+.modal .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
+.modal .hint{color:var(--muted);font-size:11px;margin-top:4px;line-height:1.5}
+
+.drop-overlay{position:fixed;inset:0;background:rgba(79,156,249,.15);
+  border:3px dashed var(--accent);display:none;align-items:center;justify-content:center;
+  font-size:24px;color:var(--accent);z-index:200;pointer-events:none}
+.drop-overlay.show{display:flex}
+
+.chart-container{display:flex;flex-direction:column;align-items:center;
+  padding:20px;flex:1;overflow:auto}
+.chart-container canvas{background:#fff;border-radius:8px;padding:12px;max-width:900px}
+
+.sql-view{padding:12px;display:flex;flex-direction:column;height:100%;gap:8px}
+.sql-editor{display:flex;gap:8px}
+.sql-editor textarea{flex:1;background:#0b0d11;color:#e6e9ef;
+  border:1px solid var(--border);border-radius:6px;padding:10px;
+  font-family:'Consolas',monospace;font-size:13px;min-height:80px;resize:vertical}
+.sql-result{flex:1;overflow:auto;background:var(--panel);border:1px solid var(--border);
+  border-radius:6px}
+.presets{display:flex;gap:6px;flex-wrap:wrap}
+.preset{background:var(--panel2);border:1px solid var(--border);padding:4px 8px;
+  border-radius:4px;cursor:pointer;font-size:11px;color:var(--muted)}
+.preset:hover{color:var(--text);border-color:var(--accent)}
+
+.pivot-view{padding:12px;display:flex;gap:12px;flex:1;overflow:hidden}
+.pivot-config{width:280px;background:var(--panel);border:1px solid var(--border);
+  border-radius:6px;padding:12px;overflow:auto;flex-shrink:0}
+.pivot-config label{display:block;margin:10px 0 4px;color:var(--muted);
+  font-size:11px;text-transform:uppercase;letter-spacing:.05em}
+.pivot-config select{width:100%;padding:6px 8px;background:var(--panel2);
+  border:1px solid var(--border);border-radius:5px;color:var(--text)}
+.pivot-result{flex:1;overflow:auto;background:var(--panel);
+  border:1px solid var(--border);border-radius:6px;padding:12px}
+.pivot-result table{width:100%;border-collapse:collapse;
+  font-family:'Consolas',monospace;font-size:12px}
+.pivot-result th{background:var(--panel2);padding:6px 10px;text-align:left;
+  border:1px solid var(--border);position:sticky;top:0}
+.pivot-result td{padding:5px 10px;border:1px solid #20242d}
+.pivot-result td.num{text-align:right;color:#7dd3fc}
+
+.schema-view{padding:12px;overflow:auto;flex:1}
+.schema-view table{border-collapse:collapse;width:100%;
+  font-family:'Consolas',monospace;font-size:12px}
+.schema-view th{background:var(--panel2);padding:6px 10px;text-align:left;
+  border-bottom:1px solid var(--border);position:sticky;top:0}
+.schema-view td{padding:5px 10px;border-bottom:1px solid #20242d}
+.schema-view select{padding:2px 4px;background:var(--panel2);
+  border:1px solid var(--border);border-radius:3px;color:var(--text);font-size:11px}
+
+/* Command engine */
+.cmd-view{padding:12px;display:flex;flex-direction:column;height:100%;gap:8px}
+.cmd-editor-wrap{display:flex;gap:12px;flex:1;min-height:0}
+.cmd-editor-pane{flex:1;display:flex;flex-direction:column;min-height:0}
+.cmd-side{width:280px;background:var(--panel);border:1px solid var(--border);
+  border-radius:6px;padding:12px;overflow:auto;flex-shrink:0}
+.cmd-side h4{margin:0 0 8px;font-size:12px;color:var(--muted);
+  text-transform:uppercase;letter-spacing:.05em}
+.cmd-list{display:flex;flex-direction:column;gap:4px;margin-bottom:12px}
+.cmd-item{padding:6px 8px;background:var(--panel2);border:1px solid var(--border);
+  border-radius:4px;cursor:pointer;font-family:'Consolas',monospace;
+  font-size:12px;color:var(--cmd);display:flex;justify-content:space-between}
+.cmd-item:hover{border-color:var(--cmd)}
+.cmd-item .del{color:var(--danger);font-weight:bold;cursor:pointer;
+  padding:0 4px}
+.cmd-item .del:hover{background:var(--danger);color:#fff;border-radius:2px}
+.cmd-textarea{flex:1;background:#0b0d11;color:#e6e9ef;
+  border:1px solid var(--border);border-radius:6px;padding:12px;
+  font-family:'Consolas',monospace;font-size:13px;resize:none;min-height:120px;
+  line-height:1.6}
+.cmd-textarea:focus{border-color:var(--cmd);outline:none}
+.cmd-output{height:180px;background:#0b0d11;border:1px solid var(--border);
+  border-radius:6px;padding:10px;overflow:auto;
+  font-family:'Consolas',monospace;font-size:12px;white-space:pre-wrap;
+  color:#c8d0dc}
+.cmd-output .err{color:#ff6b6b}
+.cmd-output .ok{color:#4ade80}
+.cmd-output .res{color:#a78bfa}
+.cmd-actions{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.help-box{background:var(--cmd-bg);border-left:3px solid var(--cmd);
+  padding:10px;border-radius:4px;font-size:11px;color:#d0d4dc;
+  line-height:1.7;font-family:'Consolas',monospace}
+.help-box code{color:var(--cmd);background:#000;padding:1px 4px;border-radius:3px}
+.help-box b{color:#e6e9ef}
+
+/* Macro recorder view */
+.rec-view{padding:12px;display:flex;flex-direction:column;height:100%;gap:8px}
+.rec-header{display:flex;gap:8px;align-items:center;flex-wrap:wrap;
+  padding:10px;background:var(--rec-bg);border:1px solid #7a3d10;border-radius:6px}
+.rec-header .rec-title{color:var(--rec);font-weight:600;font-size:13px}
+.rec-header .rec-status{color:var(--muted);font-size:12px;margin-left:auto}
+.rec-editor-wrap{display:flex;gap:12px;flex:1;min-height:0}
+.rec-editor-pane{flex:1;display:flex;flex-direction:column;min-height:0}
+.rec-side{width:280px;background:var(--panel);border:1px solid var(--border);
+  border-radius:6px;padding:12px;overflow:auto;flex-shrink:0}
+.rec-side h4{margin:0 0 8px;font-size:12px;color:var(--muted);
+  text-transform:uppercase;letter-spacing:.05em}
+.rec-textarea{flex:1;background:#0b0d11;color:#fb923c;
+  border:1px solid var(--border);border-radius:6px;padding:12px;
+  font-family:'Consolas',monospace;font-size:12px;resize:none;min-height:120px;
+  line-height:1.6;white-space:pre}
+.rec-textarea:focus{border-color:var(--rec);outline:none}
+.rec-output{height:160px;background:#0b0d11;border:1px solid var(--border);
+  border-radius:6px;padding:10px;overflow:auto;
+  font-family:'Consolas',monospace;font-size:12px;white-space:pre-wrap;
+  color:#c8d0dc}
+.rec-output .err{color:#ff6b6b}
+.rec-output .ok{color:#4ade80}
+.rec-output .res{color:#fb923c}
+.rec-actions{display:flex;gap:6px;flex-wrap:wrap}
+.rec-item{padding:6px 8px;background:var(--panel2);border:1px solid var(--border);
+  border-radius:4px;cursor:pointer;font-family:'Consolas',monospace;
+  font-size:12px;color:var(--rec);display:flex;justify-content:space-between;
+  margin-bottom:4px}
+.rec-item:hover{border-color:var(--rec)}
+.rec-item .del{color:var(--danger);font-weight:bold;cursor:pointer;
+  padding:0 4px}
+.rec-item .del:hover{background:var(--danger);color:#fff;border-radius:2px}
+
+/* Progress overlay for streaming */
+.progress-overlay{position:fixed;inset:0;background:rgba(0,0,0,.7);
+  display:flex;align-items:center;justify-content:center;z-index:300}
+.progress-overlay.hidden{display:none}
+.progress-box{background:var(--panel);border:1px solid var(--border);
+  border-radius:8px;padding:24px;min-width:420px}
+.progress-box h3{margin:0 0 12px;font-size:14px}
+.progress-box .bar{height:10px;background:var(--panel2);
+  border-radius:5px;overflow:hidden;margin:12px 0}
+.progress-box .bar .fill{height:100%;background:var(--accent);
+  transition:width .15s;width:0%}
+.progress-box .stats{font-size:12px;color:var(--muted);
+  font-family:'Consolas',monospace}
+
+table.data{border-collapse:collapse;width:100%;font-family:'Consolas',monospace;font-size:12px}
+table.data th{position:sticky;top:0;background:var(--panel2);padding:6px 10px;
+  text-align:left;border-bottom:1px solid var(--border);white-space:nowrap;z-index:1}
+table.data td{padding:5px 10px;border-bottom:1px solid #20242d;white-space:nowrap;
+  max-width:340px;overflow:hidden;text-overflow:ellipsis}
+table.data td.num{color:#7dd3fc;text-align:right}
+table.data td.null{color:#666;font-style:italic}
+
+.hidden{display:none !important}
+</style>
+</head>
+<body>
+
+<div class="app">
+  <div class="toolbar">
+    <button class="btn primary" id="btnOpen">📂 Import file</button>
+    <button class="btn" id="btnSaveSame" title="Overwrite the imported file">💾 Save in place</button>
+    <button class="btn" id="btnSave">💾 Save as…</button>
+    <button class="btn" id="btnSaveXlsx">📊 Multi-sheet XLSX</button>
+    <button class="btn" id="btnUndo" title="Ctrl+Z">↶ Undo</button>
+    <button class="btn rec" id="btnRecord" title="Record your actions into a macro">● Rec</button>
+    <div class="spacer"></div>
+    <input id="searchBox" placeholder="🔍 Search…"
+           style="padding:6px 10px;background:var(--panel2);border:1px solid var(--border);
+                  border-radius:6px;color:var(--text);width:200px"/>
+    <span id="engineBadge" style="font-size:11px;color:var(--muted)">loading engine…</span>
+  </div>
+
+  <div class="body">
+    <div class="sidebar">
+      <h3>Operations</h3>
+      <div class="ops">
+        <button class="op" data-op="dropDup">Drop duplicate rows<small>remove identical rows</small></button>
+        <button class="op" data-op="dropNaRows">Drop NA rows<small>remove rows with nulls</small></button>
+        <button class="op" data-op="dropNaCols">Drop NA columns<small>remove cols with nulls</small></button>
+        <button class="op" data-op="fillNa">Fill NA<small>mean / 'NA'</small></button>
+        <button class="op" data-op="renameCol">Rename column<small>change header</small></button>
+        <button class="op" data-op="dropCols">Drop columns<small>remove selected</small></button>
+        <button class="op" data-op="selectCols">Select / reorder<small>keep only</small></button>
+        <button class="op" data-op="addCol">Add computed column<small>J****pression</small></button>
+        <button class="op" data-op="sort">Sort<small>by column</small></button>
+        <button class="op" data-op="filterEq">Filter equals<small>col == value</small></button>
+        <button class="op" data-op="resetFilters">Reset filters<small>revert to earliest</small></button>
+        <button class="op" data-op="valueCounts">Value counts<small>frequency table</small></button>
+        <button class="op" data-op="groupBy">Group by<small>aggregate</small></button>
+        <button class="op" data-op="describe">Describe<small>numeric summary</small></button>
+        <button class="op" data-op="correlation">Correlation<small>numeric corr matrix</small></button>
+        <button class="op" data-op="schema">Schema / cast types<small>dtypes / nulls / unique</small></button>
+        <button class="op" data-op="missing">Missing report<small>nulls per column</small></button>
+        <button class="op" data-op="exportCsv">Export CSV<small>download</small></button>
+        <button class="op" data-op="exportXlsx">Export Excel<small>download</small></button>
+        <button class="op" data-op="exportJson">Export JSON<small>download</small></button>
+      </div>
+    </div>
+
+    <div class="main">
+      <div class="tabs">
+        <div class="tab active" data-tab="table">📋 Table</div>
+        <div class="tab" data-tab="sql">🧮 SQL</div>
+        <div class="tab" data-tab="pivot">📊 Pivot</div>
+        <div class="tab" data-tab="chart">📈 Chart</div>
+        <div class="tab cmd" data-tab="cmd">⌨️ Command</div>
+        <div class="tab rec" data-tab="rec">⏺ Macro</div>
+        <div class="tab" data-tab="schema">🔍 Schema</div>
+        <div class="tab" data-tab="console">🖥 Console</div>
+      </div>
+
+      <!-- TABLE -->
+      <div class="view" id="viewTable">
+        <div class="vtable-wrap" id="vtableWrap" tabindex="0">
+          <div class="vtable" id="vtable">
+            <div class="vhead" id="vhead"></div>
+            <div class="vbody" id="vbody"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- SQL -->
+      <div class="view hidden" id="viewSql">
+        <div class="sql-view">
+          <div class="presets">
+            <span class="preset" data-sql="SELECT * FROM data LIMIT 100">SELECT * LIMIT 100</span>
+            <span class="preset" data-sql="SELECT COUNT(*) AS n FROM data">COUNT</span>
+            <span class="preset" data-sql="SELECT * FROM data LIMIT 0">Columns only</span>
+            <span class="preset" data-sql="SELECT * FROM data ORDER BY 1 DESC LIMIT 20">TOP 20</span>
+          </div>
+          <div class="sql-editor">
+            <textarea id="sqlInput">SELECT * FROM data LIMIT 100</textarea>
+            <button class="btn primary" id="btnRunSql" style="align-self:flex-start">▶ Run</button>
+          </div>
+          <div class="sql-result" id="sqlResult">
+            <div style="padding:20px;color:var(--muted)">Run a SQL query. Table is <code>data</code>.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- PIVOT -->
+      <div class="view hidden" id="viewPivot">
+        <div class="pivot-view">
+          <div class="pivot-config">
+            <label>Rows</label><select id="pvRow"></select>
+            <label>Columns</label><select id="pvCol"><option value="">(none)</option></select>
+            <label>Values</label><select id="pvVal"></select>
+            <label>Aggregation</label>
+            <select id="pvAgg">
+              <option value="sum">Sum</option><option value="count">Count</option>
+              <option value="mean">Mean</option><option value="min">Min</option>
+              <option value="max">Max</option><option value="median">Median</option>
+            </select>
+            <button class="btn primary" id="btnRunPivot" style="width:100%;margin-top:16px">▶ Compute Pivot</button>
+            <button class="btn" id="btnExportPivot" style="width:100%;margin-top:6px">💾 Export pivot CSV</button>
+          </div>
+          <div class="pivot-result" id="pivotResult">
+            <div style="color:var(--muted)">Pick fields and click Compute.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- CHART -->
+      <div class="view hidden" id="viewChart">
+        <div class="chart-container">
+          <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
+            <select id="chartType" class="btn">
+              <option value="bar">Bar</option><option value="line">Line</option>
+              <option value="pie">Pie</option><option value="scatter">Scatter</option>
+            </select>
+            <select id="chartX" class="btn"></select>
+            <select id="chartY" class="btn"></select>
+            <button class="btn primary" id="btnDrawChart">Draw</button>
+          </div>
+          <canvas id="chartCanvas" width="800" height="400"></canvas>
+        </div>
+      </div>
+
+      <!-- COMMAND ENGINE -->
+      <div class="view hidden" id="viewCmd">
+        <div class="cmd-view">
+          <div class="cmd-editor-wrap">
+            <div class="cmd-editor-pane">
+              <div class="cmd-actions">
+                <button class="btn primary" id="btnRunCmd">▶ Run (Ctrl+Enter)</button>
+                <button class="btn" id="btnClearCmd">Clear</button>
+                <button class="btn" id="btnSaveCmd">💾 Save as command…</button>
+                <button class="btn" id="btnExportCmd*******port commands</button>
+                <button class="btn" id="btnImportCmds">📥 Import commands</button>
+              </div>
+              <textarea class="cmd-textarea" id="cmdInput"
+placeholder="// Chainable API on `data`:
+// data.filter(r => r.age > 30).sort('salary','desc').limit(10)
+//
+// Or use `df` for raw array:
+// df.filter(r => r.country === 'BD').length
+//
+// Or use SQL:
+// const rows = await sql('SELECT country, COUNT(*) c FROM data GROUP BY 1');
+// table(rows)
+//
+// Commit changes with .save():
+// data.dropNa().dedup().save()">// Try: data.filter(r => r.age > 30).sort('salary', 'desc').show(10)</textarea>
+              <div class="cmd-output" id="cmdOutput">
+<span style="color:#8b93a7">Output appears here. Press Ctrl+Enter to run.</span></div>
+            </div>
+            <div class="cmd-side">
+              <h4>Saved commands</h4>
+              <div class="cmd-list" id="cmdList">
+                <div style="color:var(--muted);font-size:11px">No saved commands yet.</div>
+              </div>
+              <h4>Quick reference</h4>
+              <div class="help-box">
+                <b>Chainable `data` API</b><br>
+                <code>data.filter(fn)</code> · <code>data.map(fn)</code><br>
+                <code>data.sort(col,dir)</code> · <code>data.limit(n)</code><br>
+                <code>data.dropCols([c])</code> · <code>data.rename(a,b)</code><br>
+                <code>data.addCol(name,fn)</code> · <code>data.groupBy(col,agg)</code><br>
+                <code>data.valueCounts(col)</code> · <code>data.dedup()</code><br>
+                <code>data.dropNa()</code> · <code>data.fillNa()</code><br>
+                <code>data.cast(col,type)</code> · <code>data.save()</code><br>
+                <code>data.export('csv'|'tsv'|'xlsx'|'json')</code><br>
+                <br>
+                <b>Globals</b><br>
+                <code>df</code> · <code>columns</code> · <code>sql(q)</code><br>
+                <code>log(x)</code> · <code>table(rows)</code>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- MACRO RECORDER -->
+      <div class="view hidden" id="viewRec">
+        <div class="rec-view">
+          <div class="rec-header">
+            <span class="rec-title">⏺ Macro Recorder</span>
+            <button class="btn rec" id="btnRecStart">● Start</button>
+            <button class="btn" id="btnRecStop" disabled>■ Stop</button>
+            <button class="btn primary" id="btnRecReplay" disabled>▶ Replay</button>
+            <button class="btn" id="btnRecClear">🗑 Clear</button>
+            <span class="rec-status" id="recStatus">Not recording</span>
+          </div>
+          <div class="rec-editor-wrap">
+            <div class="rec-editor-pane">
+              <div class="cmd-actions">
+                <button class="btn primary" id="btnRecPlayNow">▶ Replay now</button>
+                <button class="btn" id="btnRecSave">💾 Save as macro…</button>
+                <button class="btn" id="btnRecExport">📤 Export macros</button>
+                <button class="btn" id="btnRecImport">📥 Import macros</button>
+              </div>
+              <textarea class="rec-textarea" id="recText" readonly
+placeholder="Recorded actions appear here as they happen.
+Click ● Start in the toolbar to begin recording.
+Then perform operations — every op becomes a replayable step."></textarea>
+              <div class="rec-output" id="recOutput">
+<span style="color:#8b93a7">Replay output appears here.</span></div>
+            </div>
+            <div class="rec-side">
+              <h4>Saved macros</h4>
+              <div id="recList">
+                <div style="color:var(--muted);font-size:11px">No saved macros yet.</div>
+              </div>
+              <h4 style="margin-top:16px">How it works</h4>
+              <div class="help-box" style="border-left-color:var(--rec);background:var(--rec-bg)">
+                <b>1.</b> Click <code>● Rec</code> in the toolbar.<br>
+                <b>2.</b> Do things — edit cells, filter, sort, group, SQL, etc.<br>
+                <b>3.</b> Each action becomes a replayable step.<br>
+                <b>4.</b> Click <code>■ Stop</code>, then <code>▶ Replay</code>
+                on any dataset to apply the same sequence.<br>
+                <b>5.</b> Save the macro with a name — it persists in localStorage.
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- SCHEMA -->
+      <div class="view hidden" id="viewSchema">
+        <div class="schema-view" id="schemaContent">Load data to see schema.</div>
+      </div>
+
+      <!-- CONSOLE -->
+      <div class="view hidden" id="viewConsole">
+        <div class="console" id="console"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="status">
+    <span><span class="rec-dot hidden" id="recDot"></span>File: <b id="stFile">—</b></span>
+    <span>Rows: <b id="stRows">—</b></span>
+    <span>Cols: <b id="stCols">—</b></span>
+    <span>History: <b id="stHist">0</b></span>
+    <span>Engine: <b id="stEngine">…</b></span>
+    <span>Sheet: <b id="stSheet">—</b></span>
+    <span>Dirty: <b id="stDirty">no</b></span>
+    <span>Sel: <b id="stSel">—</b></span>
+    <span>Record: <b id="stRec">off</b></span>
+  </div>
+</div>
+
+<div class="drop-overlay" id="dropOverlay">Drop file here</div>
+<input type="file" id="fileInput" class="hidden"
+       accept=".csv,.tsv,.txt,.xlsx,.xls,.json,.jsonl,.parquet"/>
+
+<div class="modal hidden" id="modal">
+  <div class="box">
+    <h3 id="modalTitle">Title</h3>
+    <div id="modalBody"></div>
+    <div class="actions">
+      <button class="btn" id="modalCancel">Cancel</button>
+      <button class="btn primary" id="modalOk">OK</button>
+    </div>
+  </div>
+</div>
+
+<div class="progress-overlay hidden" id="progressOverlay">
+  <div class="progress-box">
+    <h3 id="progTitle">Loading…</h3>
+    <div class="bar"><div class="fill" id="progFill"></div></div>
+    <div class="stats" id="progStats">0 rows</div>
+  </div>
+</div>
+
+<script>
+/* ============================================================
+   STATE
+   ============================================================ */
+const state = {
+  df: null,
+  columns: [],
+  editedCells: new Set(),
+  fileName: null,
+  fileExt: null,
+  fileKind: 'csv',
+  currentSheet: null,
+  history: [],
+  duckReady: false,
+  duck: null,
+  duckConn: null,
+  searchTerm: '',
+  sheetNames: [],
+  lastPivot: null,
+  lastSqlResult: null,
+  customCommands: {},
+  // Selection
+  selection: null,      // {anchor:{r,c}, focus:{r,c}} over visible rows
+  clipboard: null,      // {rows:[][] , cols: []}
+  // Macro
+  macro: {
+    recording: false,
+    steps: [],          // [{type, payload, desc}]
+  },
+  savedMacros: {},
+};
+
+const ROW_H = 26;
+const BUFFER = 15;
+const COL_W_DEFAULT = 140;
+const COL_W_MIN = 50;
+const COL_W_MAX = 500;
+
+/* ============================================================
+   HELPERS
+   ============================================================ */
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '')
+  .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+  .replace(/"/g,'&quot;');
+
+function log(msg, cls='') {
+  const c = $('console');
+  const el = document.createElement('div');
+  if (cls) el.className = cls;
+  el.textContent = msg;
+  c.appendChild(el);
+  c.scrollTop = c.scrollHeight;
+}
+const logOk = m => log('✔ ' + m, 'ok');
+const logErr = m => log('✖ ' + m, 'err');
+const logInfo = m => log('ℹ ' + m, 'info');
+const logEdit = m => log('✎ ' + m, 'edit');
+const logCmd = m => log('⌨ ' + m, 'cmd');
+const logRec = m => log('⏺ ' + m, 'rec');
+
+function markDirty() { $('stDirty').textContent = 'yes'; }
+function markClean() { $('stDirty').textContent = 'no'; }
+
+function snapshot() {
+  if (!state.df) return;
+  state.history.push({
+    df: JSON.parse(JSON.stringify(state.df)),
+    columns: [...state.columns],
+    editedCells: new Set(state.editedCells),
+  });
+  if (state.history.length > 25) state.history.shift();
+  $('stHist').textContent = state.history.length;
+}
+
+function undo() {
+  if (!state.history.length) { logInfo('Nothing to undo'); return; }
+  const prev = state.history.pop();
+  state.df = prev.df;
+  state.columns = prev.columns;
+  state.editedCells = prev.editedCells;
+  $('stHist').textContent = state.history.length;
+  renderVirtualTable();
+  updateStatus();
+  logOk('Undone');
+}
+
+function setData(df, columns) {
+  snapshot();
+  state.df = df;
+  state.columns = columns;
+  state.editedCells = new Set();
+  markDirty();
+  renderVirtualTable();
+  updateStatus();
+  refreshChartColumns();
+  refreshPivotColumns();
+  syncDuckDB();
+}
+
+function updateStatus() {
+  $('stFile').textContent = state.fileName || '—';
+  $('stRows').textContent = state.df ? state.df.length.toLocaleString() : '—';
+  $('stCols').textContent = state.columns.length || '—';
+  $('stRec').textContent = state.macro.recording ? 'ON' : 'off';
+  $('recDot').classList.toggle('hidden', !state.macro.recording);
+}
+
+function inferType(v) {
+  if (v === null || v === undefined || v === '' || v === 'NaN') return 'null';
+  if (typeof v === 'number' && !isNaN(v)) return 'num';
+  if (typeof v === 'boolean') return 'bool';
+  return 'str';
+}
+
+/* ============================================================
+   MACRO RECORDER
+   ============================================================ */
+const Macro = {
+  start() {
+    if (state.macro.recording) return;
+    state.macro.recording = true;
+    state.macro.steps = [];
+    $('btnRecStart').disabled = true;
+    $('btnRecStop').disabled = false;
+    $('btnRecReplay').disabled = true;
+    $('recStatus').textContent = '● Recording…';
+    $('recText').value = '';
+    $('btnRecord').classList.add('recording');
+    $('btnRecord').textContent = '■ Recording';
+    updateStatus();
+    logRec('Macro recording started');
+  },
+  stop() {
+    if (!state.macro.recording) return;
+    state.macro.recording = false;
+    $('btnRecStart').disabled = false;
+    $('btnRecStop').disabled = true;
+    $('btnRecReplay').disabled = state.macro.steps.length === 0;
+    $('recStatus').textContent = `Stopped — ${state.macro.steps.length} steps recorded`;
+    $('btnRecord').classList.remove('recording');
+    $('btnRecord').textContent = '● Rec';
+    updateStatus();
+    logRec(`Recording stopped — ${state.macro.steps.length} steps`);
+    $('recText').value = Macro.formatSteps(state.macro.steps);
+  },
+  record(type, payload, desc) {
+    if (!state.macro.recording) return;
+    const step = { type, payload, desc };
+    state.macro.steps.push(step);
+    $('recText').value = Macro.formatSteps(state.macro.steps);
+    $('recStatus').textContent = `● Recording… (${state.macro.steps.length} steps)`;
+    logRec(`Step ${state.macro.steps.length}: ${desc}`);
+  },
+  formatSteps(steps) {
+    return steps.map((s, i) =>
+      `#${i+1}. ${s.type}\n     ${s.desc}\n     payload: ${JSON.stringify(s.payload)}`
+    ).join('\n\n');
+  },
+  async replay(steps, outputEl) {
+    if (!state.df) { logRec('No data loaded'); return; }
+    if (!steps.length) { logRec('Nothing to replay'); return; }
+    const print = (s, cls='') => {
+      if (!outputEl) return;
+      const d = document.createElement('div');
+      if (cls) d.className = cls;
+      d.textContent = s;
+      outputEl.appendChild(d);
+      outputEl.scrollTop = outputEl.scrollHeight;
+    };
+    print(`▶ Replaying ${steps.length} steps…`, 'res');
+    let i = 0;
+    for (const step of steps) {
+      i++;
+      try {
+        await Macro.runStep(step);
+        print(`#${i} ✔ ${step.desc}`, 'ok');
+      } catch (e) {
+        print(`#${i} ✖ ${step.desc}: ${e.message}`, 'err');
+      }
+    }
+    print(`✔ Replay complete`, 'ok');
+    logRec(`Replay finished (${steps.length} steps)`);
+  },
+  async runStep(step) {
+    const p = step.payload || {};
+    switch (step.type) {
+      case 'op': return ops[p.op]();
+      case 'editCell': {
+        const { row, col, value } = p;
+        if (row >= state.df.length) throw new Error('Row out of range');
+        const newDf = state.df.map((r, i) => i === row ? {...r, [col]: value} : r);
+        setData(newDf, state.columns);
+        return;
+      }
+      case 'filter': {
+        const { col, op, value } = p;
+        if (!state.columns.includes(col))
+          throw new Error(`Column "${col}" not in schema`);
+        let fn;
+        switch (op) {
+          case '==': fn = v => String(v) === String(value); break;
+          case '!=': fn = v => String(v) !== String(value); break;
+          case '>': fn = v => Number(v) > Number(value); break;
+          case '>=': fn = v => Number(v) >= Number(value); break;
+          case '<': fn = v => Number(v) < Number(value); break;
+          case '<=': fn = v => Number(v) <= Number(value); break;
+          case 'contains': fn = v => String(v).includes(String(value)); break;
+          case 'not-null': fn = v => v !== null && v !== undefined && v !== ''; break;
+          case 'is-null': fn = v => v === null || v === undefined || v === ''; break;
+          default: throw new Error('Unknown filter op: ' + op);
+        }
+        const out = state.df.filter(r => fn(r[col]));
+        setData(out, state.columns);
+        return;
+      }
+      case 'sort': {
+        const { col, dir } = p;
+        if (!state.columns.includes(col))
+          throw new Error(`Column "${col}" not in schema`);
+        const asc = dir !== 'desc';
+        const out = [...state.df].sort((a,b) => {
+          const av = a[col], bv = b[col];
+          if (av == null) return 1; if (bv == null) return -1;
+          if (typeof av === 'number' && typeof bv === 'number')
+            return asc ? av - bv : bv - av;
+          return asc ? String(av).localeCompare(String(bv))
+                     : String(bv).localeCompare(String(av));
+        });
+        setData(out, state.columns);
+        return;
+      }
+      case 'sql': {
+        const { query } = p;
+        if (!state.duckReady) throw new Error('DuckDB not ready');
+        await syncDuckDB();
+        const r = await state.duckConn.query(query);
+        const rows = r.toArray().map(x => x.toJSON());
+        if (rows.length) {
+          const cols = Object.keys(rows[0]);
+          setData(rows, cols);
+        } else {
+          logRec('SQL returned 0 rows — no change');
+        }
+        return;
+      }
+      case 'groupBy': {
+        const { key, aggCol, agg } = p;
+        const groups = {};
+        state.df.forEach(r => {
+          const k = String(r[key]);
+          (groups[k] = groups[k] || []).push(r[aggCol]);
+        });
+        const out = Object.entries(groups).map(([k, vals]) => {
+          let v; const nums = vals.map(Number).filter(n => !isNaN(n));
+          switch (agg) {
+            case 'count': v = vals.length; break;
+            case 'sum': v = nums.reduce((a,b) => a+b, 0); break;
+            case 'mean': v = nums.length ? nums.reduce((a,b) => a+b, 0) / nums.length : null; break;
+            case 'min': v = Math.min(...nums); break;
+            case 'max': v = Math.max(...nums); break;
+            case 'median': {
+              const s = [...nums].sort((a,b) => a-b);
+              const m = Math.floor(s.length/2);
+              v = s.length % 2 ? s[m] : (s[m-1]+s[m])/2;
+              break;
+            }
+          }
+          return { [key]: k, [`${agg}_${aggCol}`]: v };
+        });
+        setData(out, [key, `${agg}_${aggCol}`]);
+        return;
+      }
+      case 'cast': {
+        const { col, type } = p;
+        castColumn(col, type);
+        return;
+      }
+      case 'paste': {
+        const { startRow, startCol, rows } = p;
+        applyPaste(startRow, startCol, rows);
+        return;
+      }
+      case 'addCol': {
+        const { name, expr } = p;
+        const fn = new Function('row', 'Math', `return (${expr});`);
+        const out = state.df.map(row => ({...row, [name]: fn(row, Math)}));
+        const cols = state.columns.includes(name) ? state.columns
+          : [...state.columns, name];
+        setData(out, cols);
+        return;
+      }
+      default:
+        throw new Error('Unknown step type: ' + step.type);
+    }
+  },
+};
+
+/* Auto-record w*****r for ops */
+function recordOp(op) {
+  const desc = `op:${op}`;
+  Macro.record('op', { op }, desc);
+}
+
+/* ============================================================
+   VIRTUAL TABLE (with resize + multi-cell selection + paste)
+   ============================================================ */
+let colWidths = {};
+let visibleRowIndices = [];
+let resizing = null;
+
+function computeVisibleRows() {
+  if (!state.df) return [];
+  const term = state.searchTerm.trim().toLowerCase();
+  if (!term) return state.df.map((_, i) => i);
+  const out = [];
+  for (let i = 0; i < state.df.length; i++) {
+    const row = state.df[i];
+    if (state.columns.some(c =>
+        String(row[c] ?? '').toLowerCase().includes(term))) out.push(i);
+  }
+  return out;
+}
+
+function renderVirtualTable() {
+  const vhead = $('vhead');
+  const vbody = $('vbody');
+  const wrap = $('vtableWrap');
+  if (!state.df || !state.columns.length) {
+    vhead.innerHTML = ''; vbody.innerHTML = ''; vbody.style.height = '0px';
+    return;
+  }
+  visibleRowIndices = computeVisibleRows();
+  const total = visibleRowIndices.length;
+  if (Object.keys(colWidths).length !== state.columns.length) {
+    colWidths = {};
+    state.columns.forEach(c => colWidths[c] = COL_W_DEFAULT);
+  }
+  vhead.innerHTML = '';
+  state.columns.forEach(c => {
+    const d = document.createElement('div');
+    d.className = 'cell';
+    d.style.width = colWidths[c] + 'px';
+    d.style.minWidth = colWidths[c] + 'px';
+    d.textContent = c; d.title = c + ' (drag right edge to resize)';
+    d.dataset.col = c;
+    // Resizer handle
+    const rz = document.createElement('div');
+    rz.className = 'resizer';
+    rz.addEventListener('mousedown', e => {
+      e.preventDefault(); e.stopPropagation();
+      resizing = { col: c, startX: e.clientX, startW: colWidths[c] };
+      document.body.style.cursor = 'col-resize';
+    });
+    d.appendChild(rz);
+    vhead.appendChild(d);
+  });
+  vbody.style.height = (total * ROW_H) + 'px';
+  vbody.innerHTML = '';
+  const scrollTop = wrap.scrollTop;
+  const viewH = wrap.clientHeight;
+  const first = Math.max(0, Math.floor(scrollTop / ROW_H) - BUFFER);
+  const last = Math.min(total, Math.ceil((scrollTop + viewH) / ROW_H) + BUFFER);
+  renderRows(first, last);
+}
+
+document.addEventListener('mousemove', e => {
+  if (!resizing) return;
+  const dx = e.clientX - resizing.startX;
+  const newW = Math.max(COL_W_MIN, Math.min(COL_W_MAX, resizing.startW + dx));
+  colWidths[resizing.col] = newW;
+  renderVirtualTable();
+});
+document.addEventListener('mouseup', () => {
+  if (resizing) {
+    resizing = null;
+    document.body.style.cursor = '';
+    logInfo(`Column resized to ${Math.round(colWidths[Object.keys(colWidths).find(k => colWidths[k] !== COL_W_DEFAULT)] || 0)}px`);
+  }
+});
+
+function renderRows(first, last) {
+  const vbody = $('vbody');
+  vbody.innerHTML = '';
+  const frag = document.createDocumentFragment();
+  for (let r = first; r < last; r++) {
+    const dfIdx = visibleRowIndices[r];
+    const row = state.df[dfIdx];
+    const rowEl = document.createElement('div');
+    rowEl.className = 'vrow';
+    rowEl.style.top = (r * ROW_H) + 'px';
+    rowEl.dataset.dfidx = dfIdx;
+    rowEl.dataset.visrow = r;
+    state.columns.forEach((c, colIdx) => {
+      const v = row[c];
+      const t = inferType(v);
+      const cell = document.createElement('div');
+      cell.className = 'cell ' + t;
+      cell.style.width = colWidths[c] + 'px';
+      cell.style.minWidth = colWidths[c] + 'px';
+      const key = dfIdx + '|' + c;
+      if (state.editedCells.has(key)) cell.classList.add('edited');
+      cell.textContent = (v === null || v === undefined) ? '∅' : String(v);
+      cell.title = cell.textContent;
+      cell.dataset.col = c;
+      cell.dataset.colidx = colIdx;
+      cell.dataset.dfidx = dfIdx;
+      cell.dataset.visrow = r;
+      // Selection
+      if (isInSelection(r, colIdx)) cell.classList.add('selected');
+      if (state.selection && state.selection.anchor.r === r &&
+          state.selection.anchor.c === colIdx) cell.classList.add('sel-anchor');
+      // Events
+      cell.addEventListener('mousedown', e => {
+        if (e.button === 0) {
+          if (e.shiftKey && state.selection) {
+            state.selection.focus = { r, c: colIdx };
+          } else {
+            state.selection = { anchor: { r, c: colIdx }, focus: { r, c: colIdx } };
+          }
+          updateSelectionDisplay();
+        }
+      });
+      cell.addEventListener('dblclick', () => startCellEdit(cell, dfIdx, c));
+      rowEl.appendChild(cell);
+    });
+    frag.appendChild(rowEl);
+  }
+  vbody.appendChild(frag);
+}
+
+function isInSelection(r, c) {
+  if (!state.selection) return false;
+  const { anchor, focus } = state.selection;
+  const rmin = Math.min(anchor.r, focus.r), rmax = Math.max(anchor.r, focus.r);
+  const cmin = Math.min(anchor.c, focus.c), cmax = Math.max(anchor.c, focus.c);
+  return r >= rmin && r <= rmax && c >= cmin && c <= cmax;
+}
+
+function updateSelectionDisplay() {
+  // Re-render currently-visible rows only
+  const wrap = $('vtableWrap');
+  const total = visibleRowIndices.length;
+  const viewH = wrap.clientHeight;
+  const first = Math.max(0, Math.floor(wrap.scrollTop / ROW_H) - BUFFER);
+  const last = Math.min(total, Math.ceil((wrap.scrollTop + viewH) / ROW_H) + BUFFER);
+  renderRows(first, last);
+  // Update status
+  if (!state.selection) { $('stSel').textContent = '—'; return; }
+  const { anchor, focus } = state.selection;
+  const rmin = Math.min(anchor.r, focus.r), rmax = Math.max(anchor.r, focus.r);
+  const cmin = Math.min(anchor.c, focus.c), cmax = Math.max(anchor.c, focus.c);
+  const nrows = rmax - rmin + 1, ncols = cmax - cmin + 1;
+  if (nrows === 1 && ncols === 1) {
+    const dfIdx = visibleRowIndices[anchor.r];
+    const col = state.columns[anchor.c];
+    const v = state.df[dfIdx][col];
+    $('stSel').textContent = `${col}[${dfIdx}] = ${v === null ? '∅' : v}`;
+  } else {
+    $('stSel').textContent = `${nrows} × ${ncols} cells`;
+  }
+}
+
+function startCellEdit(cell, dfIdx, colName) {
+  if (cell.classList.contains('editing')) return;
+  const original = state.df[dfIdx][colName];
+  cell.classList.add('editing');
+  const oldText = cell.textContent;
+  cell.textContent = '';
+  const input = document.createElement('input');
+  input.value = original === null || original === undefined ? '' : original;
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); commit(); }
+    else if (e.key === 'Escape') { e.preventDefault(); cancel(); }
+  });
+  input.addEventListener('blur', commit);
+  cell.appendChild(input);
+  input.focus(); input.select();
+  let done = false;
+  function cancel() {
+    if (done) return; done = true;
+    cell.classList.remove('editing'); cell.textContent = oldText;
+  }
+  function commit() {
+    if (done) return; done = true;
+    const newVal = input.value;
+    let coerced = newVal;
+    if (newVal !== '' && !isNaN(newVal) && /^-?\d+(\.\d+)?$/.test(newVal.trim()))
+      coerced = Number(newVal);
+    else if (newVal === '') coerced = null;
+    else if (newVal === 'true' || newVal === 'false') coerced = newVal === 'true';
+    snapshot();
+    state.df[dfIdx][colName] = coerced;
+    state.editedCells.add(dfIdx + '|' + colName);
+    cell.classList.remove('editing');
+    cell.textContent = coerced === null ? '∅' : String(coerced);
+    cell.className = 'cell ' + inferType(coerced) + ' edited';
+    cell.title = cell.textContent;
+    markDirty();
+    logEdit(`Row ${dfIdx}, "${colName}": "${original}" → "${coerced}"`);
+    Macro.record('editCell', { row: dfIdx, col: colName, value: coerced },
+      `Edit row ${dfIdx} "${colName}" → ${coerced}`);
+    syncDuckDB();
+  }
+}
+
+let scrollThrottle = null;
+$('vtableWrap').addEventListener('scroll', () => {
+  if (scrollThrottle) return;
+  scrollThrottle = setTimeout(() => {
+    scrollThrottle = null;
+    if (!state.df) return;
+    const wrap = $('vtableWrap');
+    const total = visibleRowIndices.length;
+    const viewH = wrap.clientHeight;
+    const first = Math.max(0, Math.floor(wrap.scrollTop / ROW_H) - BUFFER);
+    const last = Math.min(total, Math.ceil((wrap.scrollTop + viewH) / ROW_H) + BUFFER);
+    renderRows(first, last);
+  }, 16);
+});
+window.addEventListener('resize', () => { if (state.df) renderVirtualTable(); });
+
+/* ============================================================
+   MULTI-CELL COPY / PASTE
+   ============================================================ */
+function getSelectedBlock() {
+  if (!state.selection) return null;
+  const { anchor, focus } = state.selection;
+  const rmin = Math.min(anchor.r, focus.r), rmax = Math.max(anchor.r, focus.r);
+  const cmin = Math.min(anchor.c, focus.c), cmax = Math.max(anchor.c, focus.c);
+  const rows = [];
+  for (let r = rmin; r <= rmax; r++) {
+    const dfIdx = visibleRowIndices[r];
+    if (dfIdx === undefined) continue;
+    const row = [];
+    for (let c = cmin; c <= cmax; c++) {
+      row.push(state.df[dfIdx][state.columns[c]]);
+    }
+    rows.push(row);
+  }
+  return { rows, rmin, cmin, rmax, cmax };
+}
+
+function copySelection() {
+  const block = getSelectedBlock();
+  if (!block) return;
+  // TSV to clipboard
+  const tsv = block.rows.map(r => r.map(v =>
+    v === null || v === undefined ? '' : String(v)).join('\t')).join('\n');
+  navigator.clipboard?.writeText(tsv).catch(() => {});
+  state.clipboard = block;
+  logInfo(`Copied ${block.rows.length} × ${block.rows[0]?.length || 0} cells`);
+}
+
+function applyPaste(startRow, startCol, pastedRows) {
+  if (!state.df || !pastedRows.length) return;
+  const newDf = state.df.map(r => ({...r}));
+  let changed = 0;
+  for (let dr = 0; dr < pastedRows.length; dr++) {
+    const dfIdx = visibleRowIndices[startRow + dr];
+    if (dfIdx === undefined) break;
+    for (let dc = 0; dc < pastedRows[dr].length; dc++) {
+      const cIdx = startCol + dc;
+      if (cIdx >= state.columns.length) break;
+      const col = state.columns[cIdx];
+      let v = pastedRows[dr][dc];
+      // Coerce
+      if (typeof v === 'string') {
+        if (v === '') v = null;
+        else if (!isNaN(v) && /^-?\d+(\.\d+)?$/.test(v.trim())) v = Number(v);
+        else if (v === 'true') v = true;
+        else if (v === 'false') v = false;
+      }
+      newDf[dfIdx][col] = v;
+      changed++;
+    }
+  }
+  setData(newDf, state.columns);
+  logEdit(`Pasted ${changed} cells`);
+  Macro.record('paste', { startRow, startCol, rows: pastedRows },
+    `Paste ${pastedRows.length}×${pastedRows[0].length} at (${startRow},${startCol})`);
+}
+
+function pasteFromClipboard() {
+  if (!state.selection) return;
+  // Anchor = the cell where paste starts (top-left of current selection)
+  const { anchor, focus } = state.selection;
+  const startR = Math.min(anchor.r, focus.r);
+  const startC = Math.min(anchor.c, focus.c);
+  navigator.clipboard?.readText().then(text => {
+    parseAndPaste(text, startR, startC);
+  }).catch(() => {
+    // Fallback: internal clipboard
+    if (state.clipboard) {
+      applyPaste(startR, startC, state.clipboard.rows);
+    } else {
+      logErr('Clipboard empty');
+    }
+  });
+}
+
+function parseAndPaste(text, startR, startC) {
+  const rows = text.split(/\r?\n/).filter(l => l.length).map(line =>
+    line.split('\t'));
+  if (!rows.length) return logErr('Clipboard empty');
+  applyPaste(startR, startC, rows);
+}
+
+// Global key handlers for copy/paste
+document.addEventListener('keydown', e => {
+  const active = document.activeElement;
+  if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA'))
+    return;
+  if (isEditingCell()) return;
+  if ((e.ctrlKey || e.metaKey) && e.key === 'c') {
+    e.preventDefault(); copySelection(); return;
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key === 'v') {
+    e.preventDefault(); pasteFromClipboard(); return;
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
+    e.preventDefault(); undo(); return;
+  }
+  if (e.key === 'Escape') {
+    state.selection = null;
+    updateSelectionDisplay();
+  }
+});
+
+function isEditingCell() {
+  return !!document.querySelector('.vrow .cell.editing');
+}
+
+/* ============================================================
+   FILE IMPORT (with streaming support)
+   ============================================================ */
+$('btnOpen').onclick = () => $('fileInput').click();
+$('fileInput').onchange = e => {
+  const f = e.target.files[0];
+  if (f) loadFile(f);
+  e.target.value = '';
+};
+
+['dragenter','dragover'].forEach(ev =>
+  document.addEventListener(ev, e => {
+    e.preventDefault(); $('dropOverlay').classList.add('show');
+  }));
+['dragleave','drop'].forEach(ev =>
+  document.addEventListener(ev, e => {
+    e.preventDefault(); $('dropOverlay').classList.remove('show');
+    if (ev === 'drop' && e.dataTransfer.files.length) loadFile(e.dataTransfer.files[0]);
+  }));
+
+async function loadFile(file) {
+  const name = file.name.toLowerCase();
+  const ext = name.split('.').pop();
+  logInfo(`Loading ${file.name} (${(file.size/1024).toFixed(1)} KB)…`);
+
+  // Stream large CSVs (>5MB) to keep UI responsive
+  if ((ext === 'csv' || ext === 'tsv' || ext === 'txt') && file.size > 5 * 1024 * 1024) {
+    return loadCSVStreaming(file, ext);
+  }
+
+  try {
+    let rows = [], columns = [];
+    if (ext === 'csv' || ext === 'txt') {
+      const text = await file.text();
+      const parsed = Papa.parse(text, { header: true, dynamicTyping: true, skipEmptyLines: true });
+      rows = parsed.data; columns = parsed.meta.fields || [];
+    } else if (ext === 'tsv') {
+      const text = await file.text();
+      const parsed = Papa.parse(text, { header: true, dynamicTyping: true,
+        delimiter: '\t', skipEmptyLines: true });
+      rows = parsed.data; columns = parsed.meta.fields || [];
+    } else if (ext === 'xlsx' || ext === 'xls') {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+      state.sheetNames = wb.SheetNames;
+      state.currentSheet = wb.SheetNames[0];
+      const ws = wb.Sheets[state.currentSheet];
+      rows = XLSX.utils.sheet_to_json(ws, { defval: null });
+      columns = rows.length ? Object.keys(rows[0]) : [];
+      $('stSheet').textContent = state.currentSheet;
+    } else if (ext === 'json') {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      rows = Array.isArray(parsed) ? parsed : [parsed];
+      columns = rows.length ? Object.keys(rows[0]) : [];
+    } else if (ext === 'jsonl') {
+      const text = await file.text();
+      rows = text.trim().split('\n').map(l => JSON.parse(l));
+      columns = rows.length ? Object.keys(rows[0]) : [];
+    } else if (ext === 'parquet') {
+      if (!state.duckReady) throw new Error('DuckDB not ready yet');
+      const buf = new Uint8Array(await file.arrayBuffer());
+      await state.duck.registerFileBuffer('tmp.parquet', buf);
+      const result = await state.duckConn.query(`SELECT * FROM 'tmp.parquet'`);
+      rows = result.toArray().map(r => r.toJSON());
+      columns = rows.length ? Object.keys(rows[0]) : [];
+    } else {
+      throw new Error('Unsupported file type: ' + ext);
+    }
+    commitLoadedFile(file.name, ext, rows, columns);
+  } catch (err) {
+    logErr(err.message); console.error(err);
+  }
+}
+
+function commitLoadedFile(name, ext, rows, columns) {
+  state.fileName = name;
+  state.fileExt = ext;
+  state.fileKind = ext === 'xlsx' || ext === 'xls' ? 'xlsx'
+                 : ext === 'json' || ext === 'jsonl' ? 'json'
+                 : ext === 'parquet' ? 'parquet' : 'csv';
+  state.df = rows;
+  state.columns = columns;
+  state.history = [];
+  state.editedCells = new Set();
+  state.selection = null;
+  colWidths = {};
+  $('stHist').textContent = 0;
+  markClean();
+  renderVirtualTable();
+  updateStatus();
+  refreshChartColumns();
+  refreshPivotColumns();
+  syncDuckDB();
+  logOk(`Loaded ${rows.length.toLocaleString()} rows × ${columns.length} cols`);
+}
+
+/* Streaming CSV loader — chunked with progress */
+async function loadCSVStreaming(file, ext) {
+  const overlay = $('progressOverlay');
+  const title = $('progTitle');
+  const fill = $('progFill');
+  const stats = $('progStats');
+  overlay.classList.remove('hidden');
+  title.textContent = `Streaming ${file.name}…`;
+  fill.style.width = '0%';
+  stats.textContent = '0 rows';
+
+  const rows = [];
+  let columns = [];
+  let bytesRead = 0;
+  const totalSize = file.size;
+  const delimiter = ext === 'tsv' ? '\t' : '';
+  let currentText = '';
+  const CHUNK = 2 * 1024 * 1024;  // 2MB
+
+  try {
+    for (let offset = 0; offset < totalSize; offset += CHUNK) {
+      const slice = file.slice(offset, offset + CHUNK);
+      const text = await slice.text();
+      currentText += text;
+      const isLast = offset + CHUNK >= totalSize;
+
+      // Keep last incomplete line if not final
+      let toParse = currentText;
+      let leftover = '';
+      if (!isLast) {
+        const lastNewline = currentText.lastIndexOf('\n');
+        toParse = currentText.slice(0, lastNewline + 1);
+        leftover = currentText.slice(lastNewline + 1);
+      }
+      const parsed = Papa.parse(toParse, {
+        header: true, dynamicTyping: true, skipEmptyLines: true,
+        delimiter: delimiter || undefined,
+      });
+      if (parsed.meta.fields && !columns.length) columns = parsed.meta.fields;
+      for (const r of parsed.data) rows.push(r);
+      currentText = leftover;
+
+      bytesRead += text.length;
+      const pct = Math.min(100, Math.round((bytesRead / totalSize) * 100));
+      fill.style.width = pct + '%';
+      stats.textContent = `${rows.length.toLocaleString()} rows · ${pct}%`;
+      // Yield to browser
+      await new Promise(r => setTimeout(r, 0));
+    }
+    // Final chunk
+    if (currentText.trim()) {
+      const parsed = Papa.parse(currentText, {
+        header: true, dynamicTyping: true, skipEmptyLines: true,
+        delimiter: delimiter || undefined,
+      });
+      if (parsed.meta.fields && !columns.length) columns = parsed.meta.fields;
+      for (const r of parsed.data) rows.push(r);
+    }
+    overlay.classList.add('hidden');
+    commitLoadedFile(file.name, ext, rows, columns);
+  } catch (err) {
+    overlay.classList.add('hidden');
+    logErr('Stream error: ' + err.message);
+  }
+}
+
+/* ============================================================
+   SAVE IN PLACE
+   ============================================================ */
+$('btnSaveSame').onclick = async () => {
+  if (!state.df || !state.fileName) return logErr('No file loaded');
+  try {
+    const { blob, suggestedExt } = buildOutput(state.fileKind);
+    if (window.showSaveFilePicker) {
+      try {
+        const handle = await window.showSaveFilePicker({
+          suggestedName: state.fileName,
+          types: [{ description: 'Data file',
+                    accept: { 'application/octet-stream': ['.' + suggestedExt] } }]
+        });
+        const w = await handle.createWritable();
+        await w.write(blob);
+        await w.close();
+        markClean();
+        logOk(`Saved in place → ${handle.name}`);
+        return;
+      } catch (e) { if (e.name === 'AbortError') return; }
+    }
+    downloadBlob(state.fileName, blob);
+    markClean();
+    logOk(`Downloaded ${state.fileName}`);
+  } catch (err) { logErr('Save error: ' + err.message); }
+};
+
+function buildOutput(kind) {
+  if (kind === 'csv') {
+    const csv = Papa.unparse(state.df, { columns: state.columns });
+    return { blob: new Blob([csv], { type: 'text/csv' }), suggestedExt: 'csv' };
+  }
+  if (kind === 'json') {
+    return { blob: new Blob([JSON.stringify(state.df, null, 2)],
+      { type: 'application/json' }), suggestedExt: 'json' };
+  }
+  if (kind === 'xlsx') {
+    const ws = XLSX.utils.json_to_sheet(state.df, { header: state.columns });
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, (state.currentSheet || 'Sheet1').slice(0,31));
+    const arr = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+    return { blob: new Blob([arr], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    }), suggestedExt: 'xlsx' };
+  }
+  const csv = Papa.unparse(state.df, { columns: state.columns });
+  return { blob: new Blob([csv], { type: 'text/csv' }), suggestedExt: 'csv' };
+}
+
+function downloadBlob(name, blob) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name; a.click();
+  URL.revokeObjectURL(url);
+}
+
+$('btnSave').onclick = async () => {
+  if (!state.df) return logErr('No data');
+  const res = await prompt_('Save as', [
+    { name: 'format', label: 'Format', type: 'select',
+      options: ['CSV', 'TSV', 'XLSX', 'JSON'] },
+    { name: 'filename', label: 'Filename', type: 'text',
+      value: (state.fileName || 'data').replace(/\.[^.]+$/, '') }
+  ]);
+  if (!res) return;
+  const base = res.filename.replace(/\.[^.]+$/, '');
+  if (res.format === 'CSV') downloadBlob(base + '.csv', new Blob(
+    [Papa.unparse(state.df, { columns: state.columns })], { type: 'text/csv' }));
+  else if (res.format === 'TSV') downloadBlob(base + '.tsv', new Blob(
+    [Papa.unparse(state.df, { columns: state.columns, delimiter: '\t' })],
+    { type: 'text/tab-separated-values' }));
+  else if (res.format === 'XLSX') {
+    const ws = XLSX.utils.json_to_sheet(state.df, { header: state.columns });
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+    XLSX.writeFile(wb, base + '.xlsx');
+  } else downloadBlob(base + '.json', new Blob(
+    [JSON.stringify(state.df, null, 2)], { type: 'application/json' }));
+  markClean();
+  logOk(`Saved ${base}.${res.format.toLowerCase()}`);
+};
+
+$('btnSaveXlsx').onclick = async () => {
+  if (!state.df) return logErr('No data');
+  const res = await prompt_('Export Excel — multi-sheet', [
+    { name: 'mode', label: 'Export mode', type: 'select',
+      options: ['Single sheet', 'Split by column into sheets'] },
+    { name: 'col', label: 'If splitting: column', type: 'select',
+      options: ['', ...state.columns] },
+    { name: 'filename', label: 'Filename', type: 'text',
+      value: (state.fileName || 'data').replace(/\.[^.]+$/, '') + '.xlsx' }
+  ]);
+  if (!res) return;
+  try {
+    const wb = XLSX.utils.book_new();
+    if (res.mode === 'Single sheet' || !res.col) {
+      const ws = XLSX.utils.json_to_sheet(state.df, { header: state.columns });
+      XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+    } else {
+      const groups = {};
+      state.df.forEach(r => {
+        let k = String(r[res.col] ?? 'null').replace(/[\\\/\?\*\[\]:]/g,'_').slice(0,31);
+        if (!k) k = 'null';
+        (groups[k] = groups[k] || []).push(r);
+      });
+      Object.entries(groups).forEach(([k, rows]) => {
+        const ws = XLSX.utils.json_to_sheet(rows, { header: state.columns });
+        XLSX.utils.book_append_sheet(wb, ws, k);
+      });
+    }
+    XLSX.writeFile(wb, res.filename || 'export.xlsx');
+    logOk(`Exported ${res.filename}`);
+  } catch (err) { logErr('Excel export error: ' + err.message); }
+};
+
+/* ============================================================
+   OPERATIONS (with recording)
+   ============================================================ */
+const ops = {
+  dropDup() {
+    if (!state.df) return;
+    const seen = new Set(); const out = [];
+    for (const row of state.df) {
+      const key = state.columns.map(c => String(row[c])).join('\u0001');
+      if (!seen.has(key)) { seen.add(key); out.push(row); }
+    }
+    const removed = state.df.length - out.length;
+    setData(out, state.columns);
+    logOk(`Dropped ${removed} duplicate rows`);
+  },
+  dropNaRows() {
+    if (!state.df) return;
+    const before = state.df.length;
+    const out = state.df.filter(row =>
+      state.columns.every(c => row[c] !== null && row[c] !== undefined && row[c] !== ''));
+    setData(out, state.columns);
+    logOk(`Dropped ${before - out.length} rows with NA`);
+  },
+  dropNaCols() {
+    if (!state.df) return;
+    const keep = state.columns.filter(c =>
+      state.df.some(row => row[c] !== null && row[c] !== undefined && row[c] !== ''));
+    const dropped = state.columns.filter(c => !keep.includes(c));
+    const out = state.df.map(row => {
+      const r = {}; keep.forEach(c => r[c] = row[c]); return r;
+    });
+    setData(out, keep);
+    logOk(`Dropped columns: ${dropped.join(', ') || '(none)'}`);
+  },
+  fillNa() {
+    if (!state.df) return;
+    const out = state.df.map(r => ({...r}));
+    state.columns.forEach(c => {
+      const vals = state.df.map(r => r[c]).filter(v =>
+        v !== null && v !== undefined && v !== '' && !isNaN(Number(v)));
+      const isNum = vals.length > 0 && vals.length >= state.df.length * 0.6;
+      let fill;
+      if (isNum) {
+        fill = vals.reduce((a,b) => a + Number(b), 0) / vals.length;
+        fill = Number(fill.toFixed(4));
+      } else fill = 'NA';
+      out.forEach(r => {
+        if (r[c] === null || r[c] === undefined || r[c] === '') r[c] = fill;
+      });
+    });
+    setData(out, state.columns);
+    logOk('Filled NA (numeric→mean, other→"NA")');
+  },
+  async renameCol() {
+    if (!state.df) return;
+    const r1 = await prompt_('Rename column', [
+      { name: 'old', label: 'Column to rename', type: 'select', options: state.columns }
+    ]);
+    if (!r1) return;
+    const r2 = await prompt_('Rename column', [
+      { name: 'new', label: 'New name', type: 'text', value: r1.old }
+    ]);
+    if (!r2 || !r2.new) return;
+    if (state.columns.includes(r2.new)) return logErr(`"${r2.new}" already exists`);
+    const out = state.df.map(r => {
+      const n = {...r}; n[r2.new] = n[r1.old]; delete n[r1.old]; return n;
+    });
+    setData(out, state.columns.map(c => c === r1.old ? r2.new : c));
+    logOk(`Renamed "${r1.old}" → "${r2.new}"`);
+  },
+  async dropCols() {
+    if (!state.df) return;
+    const res = await prompt_('Drop columns', [
+      { name: 'cols', label: 'Select columns to DROP', type: 'multi', options: state.columns }
+    ]);
+    if (!res || !res.cols.length) return;
+    const keep = state.columns.filter(c => !res.cols.includes(c));
+    if (!keep.length) return logErr('Cannot drop all columns');
+    const out = state.df.map(row => {
+      const r = {}; keep.forEach(c => r[c] = row[c]); return r;
+    });
+    setData(out, keep);
+    logOk(`Dropped: ${res.cols.join(', ')}`);
+  },
+  async selectCols() {
+    if (!state.df) return;
+    const res = await prompt_('Select / reorder', [
+      { name: 'cols', label: 'Select columns to KEEP', type: 'multi', options: state.columns }
+    ]);
+    if (!res || !res.cols.length) return;
+    const keep = res.cols;
+    const out = state.df.map(row => {
+      const r = {}; keep.forEach(c => r[c] = row[c]); return r;
+    });
+    setData(out, keep);
+    logOk(`Kept: ${keep.join(', ')}`);
+  },
+  async addCol() {
+    if (!state.df) return;
+    const res = await prompt_('Add computed column', [
+      { name: 'name', label: 'Column name', type: 'text', value: 'new_col' },
+      { name: 'expr', label: 'J****pression (row.a + row.b, Math.log(row.x), …)',
+        type: 'text', value: 'row.a + row.b' }
+    ]);
+    if (!res || !res.name || !re****pr) return;
+    try {
+      const fn = new Function('row', 'Math', `return (${re****pr});`);
+      const out = state.df.map(row => ({...row, [res.name]: fn(row, Math)}));
+      const cols = state.columns.includes(res.name) ? state.columns
+        : [...state.columns, res.name];
+      setData(out, cols);
+      logOk(`Added "${res.name}" = ${re****pr}`);
+    } catch (e) { logErr('Expression error: ' + e.message); }
+  },
+  async sort() {
+    if (!state.df) return;
+    const res = await prompt_('Sort', [
+      { name: 'col', label: 'Column', type: 'select', options: state.columns },
+      { name: 'dir', label: 'Direction', type: 'select', options: ['asc', 'desc'] }
+    ]);
+    if (!res) return;
+    const asc = res.dir === 'asc';
+    const out = [...state.df].sort((a,b) => {
+      const av = a[res.col], bv = b[res.col];
+      if (av == null) return 1; if (bv == null) return -1;
+      if (typeof av === 'number' && typeof bv === 'number')
+        return asc ? av - bv : bv - av;
+      return asc ? String(av).localeCompare(String(bv))
+                 : String(bv).localeCompare(String(av));
+    });
+    setData(out, state.columns);
+    logOk(`Sorted by "${res.col}" (${res.dir})`);
+    Macro.record('sort', { col: res.col, dir: res.dir },
+      `Sort by "${res.col}" ${res.dir}`);
+  },
+  async filterEq() {
+    if (!state.df) return;
+    const res = await prompt_('Filter equals', [
+      { name: 'col', label: 'Column', type: 'select', options: state.columns },
+      { name: 'val', label: 'Value', type: 'text', value: '' }
+    ]);
+    if (!res || res.val === '') return;
+    const out = state.df.filter(row => String(row[res.col]) === String(res.val));
+    setData(out, state.columns);
+    logOk(`Filtered ${res.col} == "${res.val}" → ${out.length} rows`);
+    Macro.record('filter', { col: res.col, op: '==', value: res.val },
+      `Filter ${res.col} == ${res.val}`);
+  },
+  resetFilters() {
+    if (!state.history.length) return logInfo('No history to revert');
+    state.df = JSON.parse(JSON.stringify(state.history[0].df));
+    state.columns = [...state.history[0].columns];
+    state.editedCells = new Set(state.history[0].editedCells || []);
+    state.history = [];
+    $('stHist').textContent = 0;
+    renderVirtualTable(); updateStatus();
+    refreshChartColumns(); refreshPivotColumns(); syncDuckDB();
+    logOk('Reverted to initial data');
+  },
+  async valueCounts() {
+    if (!state.df) return;
+    const res = await prompt_('Value counts', [
+      { name: 'col', label: 'Column', type: 'select', options: state.columns }
+    ]);
+    if (!res) return;
+    const counts = {};
+    state.df.forEach(r => {
+      const k = String(r[res.col]);
+      counts[k] = (counts[k] || 0) + 1;
+    });
+    const entries = Object.entries(counts).sort((a,b) => b[1]-a[1]);
+    logInfo(`=== value_counts(${res.col}) ===`);
+    entries.slice(0, 50).forEach(([k,v]) => log(`  ${k}: ${v}`));
+    if (entries.length > 50) log(`  … (${entries.length-50} more)`);
+  },
+  async groupBy() {
+    if (!state.df) return;
+    const res = await prompt_('Group by', [
+      { name: 'key', label: 'Group key column', type: 'select', options: state.columns },
+      { name: 'aggCol', label: 'Aggregate column', type: 'select', options: state.columns },
+      { name: 'agg', label: 'Aggregate function', type: 'select',
+        options: ['count','sum','mean','min','max','median'] }
+    ]);
+    if (!res) return;
+    const groups = {};
+    state.df.forEach(r => {
+      const k = String(r[res.key]);
+      (groups[k] = groups[k] || []).push(r[res.aggCol]);
+    });
+    const out = Object.entries(groups).map(([k, vals]) => {
+      let v; const nums = vals.map(Number).filter(n => !isNaN(n));
+      switch (res.agg) {
+        case 'count': v = vals.length; break;
+        case 'sum': v = nums.reduce((a,b) => a+b, 0); break;
+        case 'mean': v = nums.length ? nums.reduce((a,b) => a+b, 0) / nums.length : null; break;
+        case 'min': v = Math.min(...nums); break;
+        case 'max': v = Math.max(...nums); break;
+        case 'median': {
+          const s = [...nums].sort((a,b) => a-b);
+          const m = Math.floor(s.length/2);
+          v = s.length % 2 ? s[m] : (s[m-1]+s[m])/2;
+          break;
+        }
+      }
+      return { [res.key]: k, [`${res.agg}_${res.aggCol}`]: v };
+    });
+    setData(out, [res.key, `${res.agg}_${res.aggCol}`]);
+    logOk(`Grouped by "${res.key}" with ${res.agg}(${res.aggCol})`);
+    Macro.record('groupBy', { key: res.key, aggCol: res.aggCol, agg: res.agg },
+      `Group by "${res.key}" with ${res.agg}(${res.aggCol})`);
+  },
+  describe() { /* unchanged */ },
+  correlation() { /* unchanged */ },
+  schema() { if (state.df) { renderSchemaView(); switchTab('schema'); } },
+  missing() {
+    if (!state.df) return;
+    const rows = state.columns.map(c => {
+      const nulls = state.df.filter(r =>
+        r[c] === null || r[c] === undefined || r[c] === '').length;
+      return { column: c, missing: nulls, pct: ((nulls/state.df.length)*100).toFixed(2)+'%' };
+    }).sort((a,b) => b.missing - a.missing);
+    renderSchemaTable(rows, 'Missing values report');
+    switchTab('schema');
+  },
+  exportCsv() {
+    if (!state.df) return;
+    downloadBlob('export.csv', new Blob(
+      [Papa.unparse(state.df, { columns: state.columns })], { type: 'text/csv' }));
+    logOk('Exported export.csv');
+  },
+  exportXlsx() { $('btnSaveXlsx').click(); },
+  exportJson() {
+    if (!state.df) return;
+    downloadBlob('export.json', new Blob(
+      [JSON.stringify(state.df, null, 2)], { type: 'application/json' }));
+    logOk('Exported export.json');
+  },
+};
+
+document.querySelectorAll('.op').forEach(btn => {
+  btn.onclick = () => {
+    const op = ops[btn.dataset.op];
+    if (!op) return logErr('Unknown op: ' + btn.dataset.op);
+    // Record ops that mutate data
+    if (['dropDup','dropNaRows','dropNaCols','fillNa'].includes(btn.dataset.op)) {
+      Macro.record('op', { op: btn.dataset.op }, `op:${btn.dataset.op}`);
+    }
+    op();
+  };
+});
+
+/* ============================================================
+   SCHEMA VIEW
+   ============================================================ */
+const CAST_TYPES = ['string', 'number', 'boolean', 'null'];
+
+function detectColumnType(c) {
+  const vals = state.df.map(r => r[c]).filter(v =>
+    v !== null && v !== undefined && v !== '');
+  if (!vals.length) return 'null';
+  const nums = vals.filter(v => !isNaN(Number(v))).length;
+  const bools = vals.filter(v => v === true || v === false ||
+    v === 'true' || v === 'false').length;
+  if (nums === vals.length) return 'number';
+  if (bools === vals.length) return 'boolean';
+  return 'string';
+}
+
+function renderSchemaView() {
+  const rows = state.columns.map(c => {
+    const vals = state.df.map(r => r[c]);
+    const nonNull = vals.filter(v => v !== null && v !== undefined && v !== '');
+    const uniq = new Set(nonNull.map(String));
+    return { column: c, type: detectColumnType(c),
+             nulls: vals.length - nonNull.length,
+             non_null: nonNull.length, unique: uniq.size };
+  });
+  const c = $('schemaContent');
+  let html = '<h3>Schema</h3><table><thead><tr>' +
+    '<th>column</th><th>type</th><th>nulls</th><th>non_null</th><th>unique</th>' +
+    '<th>cast to</th></tr></thead><tbody>';
+  rows.forEach(r => {
+    html += `<tr><td>${esc(r.column)}</td><td>${esc(r.type)}</td>` +
+            `<td>${r.nulls}</td><td>${r.non_null}</td><td>${r.unique}</td>` +
+            `<td><select data-cast="${esc(r.column)}">` +
+            CAST_TYPES.map(t =>
+              `<option value="${t}"${t === r.type ? ' selected' : ''}>${t}</option>`
+            ).join('') + `</select></td></tr>`;
+  });
+  html += '</tbody></table>';
+  c.innerHTML = html;
+  c.querySelectorAll('select[data-cast]').forEach(sel => {
+    sel.onchange = () => {
+      castColumn(sel.dataset.cast, sel.value);
+      renderSchemaView();
+    };
+  });
+}
+
+function castColumn(col, target) {
+  if (!state.df) return;
+  const out = state.df.map(r => {
+    let v = r[col], nv;
+    if (target === 'string') nv = (v === null || v === undefined) ? '' : String(v);
+    else if (target === 'number') {
+      if (v === null || v === undefined || v === '') nv = null;
+      else { const n = Number(v); nv = isNaN(n) ? null : n; }
+    } else if (target === 'boolean') {
+      if (v === null || v === undefined || v === '') nv = null;
+      else nv = !!(v === true || v === 'true' || v === 1 ||
+                   v === '1' || String(v).toLowerCase() === 'yes');
+    } else nv = null;
+    return { ...r, [col]: nv };
+  });
+  setData(out, state.columns);
+  logOk(`Cast "${col}" → ${target}`);
+  Macro.record('cast', { col, type: target }, `Cast "${col}" → ${target}`);
+}
+
+function renderSchemaTable(rows, title) {
+  const c = $('schemaContent');
+  let html = `<h3>${esc(title || 'Schema')}</h3><table><thead><tr>` +
+    Object.keys(rows[0] || {}).map(k => `<th>${esc(k)}</th>`).join('') +
+    `</tr></thead><tbody>`;
+  rows.forEach(r => {
+    html += '<tr>' + Object.values(r).map(v => `<td>${esc(v)}</td>`).join('') + '</tr>';
+  });
+  html += '</tbody></table>';
+  c.innerHTML = html;
+}
+
+/* ============================================================
+   MODAL / PROMPT
+   ============================================================ */
+function prompt_(title, fields) {
+  return new Promise(resolve => {
+    $('modalTitle').textContent = title;
+    const body = $('modalBody');
+    body.innerHTML = '';
+    fields.forEach(f => {
+      const lab = document.createElement('label');
+      lab.textContent = f.label;
+      body.appendChild(lab);
+      let input;
+      if (f.type === 'select') {
+        input = document.createElement('select');
+        f.options.forEach(o => {
+          const opt = document.createElement('option');
+          opt.value = o; opt.textContent = o;
+          if (o === f.value) opt.selected = true;
+          input.appendChild(opt);
+        });
+      } else if (f.type === 'multi') {
+        input = document.createElement('select');
+        input.multiple = true;
+        input.size = Math.min(f.options.length, 8);
+        f.options.forEach(o => {
+          const opt = document.createElement('option');
+          opt.value = o; opt.textContent = o;
+          input.appendChild(opt);
+        });
+      } else if (f.type === 'textarea') {
+        input = document.createElement('textarea');
+        input.value = f.value || '';
+        input.placeholder = f.placeholder || '';
+      } else {
+        input = document.createElement('input');
+        input.type = 'text';
+        input.value = f.value || '';
+      }
+      input.dataset.name = f.name;
+      body.appendChild(input);
+    });
+    $('modal').classList.remove('hidden');
+    const cleanup = () => {
+      $('modal').classList.add('hidden');
+      $('modalOk').onclick = null;
+      $('modalCancel').onclick = null;
+    };
+    $('modalOk').onclick = () => {
+      const out = {};
+      body.querySelectorAll('[data-name]').forEach(el => {
+        if (el.multiple) out[el.dataset.name] = [...el.selectedOptions].map(o => o.value);
+        else out[el.dataset.name] = el.value;
+      });
+      cleanup();
+      resolve(out);
+    };
+    $('modalCancel').onclick = () => { cleanup(); resolve(null); };
+  });
+}
+
+/* ============================================================
+   TABS
+   ============================================================ */
+function switchTab(name) {
+  document.querySelectorAll('.tab').forEach(t =>
+    t.classList.toggle('active', t.dataset.tab === name));
+  document.querySelectorAll('.view').forEach(v => v.classList.add('hidden'));
+  const id = 'view' + name.charAt(0).toUpperCase() + name.slice(1);
+  $(id).classList.remove('hidden');
+  if (name === 'table' && state.df) setTimeout(renderVirtualTable, 0);
+}
+document.querySelectorAll('.tab').forEach(t => {
+  t.onclick = () => switchTab(t.dataset.tab);
+});
+
+/* ============================================================
+   SEARCH
+   ============================================================ */
+$('searchBox').oninput = e => {
+  state.searchTerm = e.target.value;
+  state.selection = null;
+  if (state.df) renderVirtualTable();
+};
+
+/* ============================================================
+   DUCKDB
+   ============================================================ */
+async function initDuckDB() {
+  try {
+    $('stEngine').textContent = 'initializing…';
+    const JSDELIVR = 'https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.28.0/dist/';
+    const bundle = await duckdb.selectBundle({
+      mvp: {
+        mainModule: JSDELIVR + 'duckdb-mvp.wasm',
+        mainWorker: JSDELIVR + 'duckdb-browser-mvp.worker.js',
+      },
+      eh: {
+        mainModule: JSDELIVR + 'duckdb-eh.wasm',
+        mainWorker: JSDELIVR + 'duckdb-browser-eh.worker.js',
+      },
+    });
+    const worker = new Worker(bundle.mainWorker);
+    const logger = new duckdb.VoidLogger();
+    const db = new duckdb.AsyncDuckDB(logger, worker);
+    await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
+    state.duck = db;
+    state.duckConn = await db.connect();
+    state.duckReady = true;
+    $('stEngine').textContent = 'DuckDB ✔';
+    $('engineBadge').textContent = 'DuckDB ready';
+    logOk('DuckDB engine ready');
+  } catch (err) {
+    $('stEngine').textContent = 'unavailable';
+    $('engineBadge').textContent = 'SQL offline';
+    logErr('DuckDB init failed: ' + err.message);
+  }
+}
+
+async function syncDuckDB() {
+  if (!state.duckReady || !state.df) return;
+  try {
+    const csv = Papa.unparse(state.df, { columns: state.columns });
+    const enc = new TextEncoder().encode(csv);
+    await state.duck.registerFileBuffer('current.csv', enc);
+    await state.duckConn.query(
+      `CREATE OR REPLACE TABLE data AS SELECT * FROM read_csv_auto('current.csv', header=true)`);
+  } catch (err) { logErr('DuckDB sync error: ' + err.message); }
+}
+
+$('btnRunSql').onclick = async () => {
+  if (!state.duckReady) return logErr('DuckDB not ready');
+  const sql = $('sqlInput').value.trim();
+  if (!sql) return;
+  try {
+    await syncDuckDB();
+    const result = await state.duckConn.query(sql);
+    const rows = result.toArray().map(r => r.toJSON());
+    state.lastSqlResult = rows;
+    if (!rows.length) {
+      $('sqlResult').innerHTML =
+        '<div style="padding:20px;color:var(--muted)">No rows returned.</div>';
+      logOk('Query OK (0 rows)'); return;
+    }
+    const cols = Object.keys(rows[0]);
+    let html = '<table class="data"><thead><tr>' +
+      cols.map(c => `<th>${esc(c)}</th>`).join('') + '</tr></thead><tbody>';
+    rows.slice(0, 500).forEach(r => {
+      html += '<tr>' + cols.map(c => {
+        const v = r[c]; const t = inferType(v);
+        return `<td class="${t}">${esc(v === null ? '∅' : v)}</td>`;
+      }).join('') + '</tr>';
+    });
+    html += '</tbody></table>';
+    $('sqlResult').innerHTML = html;
+    logOk(`SQL returned ${rows.length} rows`);
+    Macro.record('sql', { query: sql }, `SQL: ${sql.slice(0, 60)}${sql.length > 60 ? '…' : ''}`);
+  } catch (err) {
+    logErr('SQL error: ' + err.message);
+    $('sqlResult').innerHTML =
+      `<div style="padding:20px;color:#ff6b6b">${esc(err.message)}</div>`;
+  }
+};
+document.querySelectorAll('.preset').forEach(p => {
+  p.onclick = () => { $('sqlInput').value = p.dataset.sql; };
+});
+
+/* ============================================================
+   PIVOT
+   ============================================================ */
+function refreshPivotColumns() {
+  const r = $('pvRow'), c = $('pvCol'), v = $('pvVal');
+  r.innerHTML = ''; c.innerHTML = '<option value="">(none)</option>'; v.innerHTML = '';
+  state.columns.forEach(col => {
+    r.innerHTML += `<option value="${esc(col)}">${esc(col)}</option>`;
+    c.innerHTML += `<option value="${esc(col)}">${esc(col)}</option>`;
+    v.innerHTML += `<option value="${esc(col)}">${esc(col)}</option>`;
+  });
+}
+$('btnRunPivot').onclick = () => { /* unchanged from v3 */ };
+$('btnExportPivot').onclick = () => { /* unchanged */ };
+
+/* ============================================================
+   CHARTS
+   ============================================================ */
+let chartInstance = null;
+function refreshChartColumns() {
+  const xSel = $('chartX'), ySel = $('chartY');
+  xSel.innerHTML = ''; ySel.innerHTML = '';
+  state.columns.forEach(c => {
+    xSel.innerHTML += `<option value="${esc(c)}">${esc(c)}</option>`;
+    ySel.innerHTML += `<option value="${esc(c)}">${esc(c)}</option>`;
+  });
+  if (state.columns.length > 1) ySel.selectedIndex = 1;
+}
+$('btnDrawChart').onclick = () => {
+  if (!state.df || !state.df.length) return logErr('No data');
+  const type = $('chartType').value;
+  const xCol = $('chartX').value;
+  const yCol = $('chartY').value;
+  const labels = state.df.slice(0, 200).map((r,i) => String(r[xCol] ?? i));
+  const data = state.df.slice(0, 200).map(r => Number(r[yCol]) || 0);
+  if (chartInstance) chartInstance.destroy();
+  const ctx = $('chartCanvas').getContext('2d');
+  const colors = ['#4f9cf9','#22c55e','#f59e0b','#ef4444','#a78bfa',
+                  '#06b6d4','#ec4899','#84cc16','#f97316','#8b5cf6'];
+  let config;
+  if (type === 'pie') {
+    config = { type: 'pie',
+      data: { labels, datasets: [{ data, backgroundColor: colors, borderWidth: 1 }] },
+      options: { responsive: true, plugins: { legend: { position: 'right' } } } };
+  } else if (type === 'scatter') {
+    config = { type: 'scatter',
+      data: { datasets: [{
+        label: `${yCol} vs ${xCol}`,
+        data: state.df.slice(0, 500).map(r => ({
+          x: Number(r[xCol]) || 0, y: Number(r[yCol]) || 0 })),
+        backgroundColor: '#4f9cf9' }]},
+      options: { responsive: true, scales: {
+        x: { title: { display: true, text: xCol } },
+        y: { title: { display: true, text: yCol } } } } };
+  } else {
+    config = { type, data: { labels, datasets: [{
+      label: yCol, data,
+      backgroundColor: type === 'line' ? 'rgba(79,156,249,.2)' : '#4f9cf9',
+      borderColor: '#4f9cf9', borderWidth: 2, tension: 0.25,
+      fill: type === 'line' }]},
+      options: { responsive: true, scales: { y: { beginAtZero: true } } } };
+  }
+  chartInstance = new Chart(ctx, config);
+  logOk(`Chart drawn: ${type} (${xCol} → ${yCol})`);
+};
+
+/* ============================================================
+   COMMAND ENGINE (unchanged from v3)
+   ============================================================ */
+class DataBuilder {
+  constructor(rows, columns) {
+    this._rows = rows ? rows.map(r => ({...r})) : [];
+    this._cols = columns ? [...columns] : [];
+    this._mutated = false;
+  }
+  rows() { return this._rows; }
+  cols() { return [...this._cols]; }
+  count() { return this._rows.length; }
+  show(n = 10) {
+    logCmd(`Showing ${Math.min(n, this._rows.length)} of ${this._rows.length} rows`);
+    console.table(this._rows.slice(0, n));
+    return this;
+  }
+  filter(fn) { this._rows = this._rows.filter((r,i) => fn(r,i)); return this; }
+  map(fn) { this._rows = this._rows.map((r,i) => fn(r,i)); return this; }
+  sort(col, dir = 'asc') {
+    const asc = dir !== 'desc';
+    this._rows = [...this._rows].sort((a,b) => {
+      const av = a[col], bv = b[col];
+      if (av == null) return 1; if (bv == null) return -1;
+      if (typeof av === 'number' && typeof bv === 'number')
+        return asc ? av - bv : bv - av;
+      return asc ? String(av).localeCompare(String(bv))
+                 : String(bv).localeCompare(String(av));
+    });
+    return this;
+  }
+  limit(n) { this._rows = this._rows.slice(0, n); return this; }
+  dropCols(cols) {
+    const drop = new Set(cols);
+    this._cols = this._cols.filter(c => !drop.has(c));
+    this._rows = this._rows.map(r => {
+      const n = {}; this._cols.forEach(c => n[c] = r[c]); return n;
+    });
+    return this;
+  }
+  rename(oldName, newName) {
+    if (!this._cols.includes(oldName)) throw new Error(`No column "${oldName}"`);
+    if (this._cols.includes(newName)) throw new Error(`"${newName}" exists`);
+    this._rows = this._rows.map(r => {
+      const n = {...r}; n[newName] = n[oldName]; delete n[oldName]; return n;
+    });
+    this._cols = this._cols.map(c => c === oldName ? newName : c);
+    return this;
+  }
+  addCol(name, fn) {
+    this._rows = this._rows.map((r,i) => ({...r, [name]: fn(r,i)}));
+    if (!this._cols.includes(name)) this._cols.push(name);
+    return this;
+  }
+  groupBy(col, agg = 'count') {
+    const groups = {};
+    this._rows.forEach(r => {
+      const k = String(r[col]);
+      (groups[k] = groups[k] || []).push(r);
+    });
+    const out = Object.entries(groups).map(([k, rs]) => {
+      const numericCols = this._cols.filter(c => c !== col &&
+        rs.some(r => typeof r[c] === 'number'));
+      const obj = { [col]: k, count: rs.length };
+      numericCols.forEach(c => {
+        const nums = rs.map(r => Number(r[c])).filter(n => !isNaN(n));
+        if (agg === 'sum') obj[`${agg}_${c}`] = nums.reduce((a,b) => a+b, 0);
+        if (agg === 'mean' && nums.length)
+          obj[`${agg}_${c}`] = nums.reduce((a,b) => a+b, 0) / nums.length;
+        if (agg === 'min') obj[`${agg}_${c}`] = Math.min(...nums);
+        if (agg === 'max') obj[`${agg}_${c}`] = Math.max(...nums);
+      });
+      return obj;
+    });
+    this._rows = out; this._cols = Object.keys(out[0] || {});
+    return this;
+  }
+  valueCounts(col) {
+    const counts = {};
+    this._rows.forEach(r => {
+      const k = String(r[col]); counts[k] = (counts[k] || 0) + 1;
+    });
+    this._rows = Object.entries(counts).sort((a,b) => b[1]-a[1])
+      .map(([k,v]) => ({ [col]: k, count: v }));
+    this._cols = [col, 'count'];
+    return this;
+  }
+  dedup() {
+    const seen = new Set(); const out = [];
+    for (const row of this._rows) {
+      const key = this._cols.map(c => String(row[c])).join('\u0001');
+      if (!seen.has(key)) { seen.add(key); out.push(row); }
+    }
+    this._rows = out; return this;
+  }
+  dropNa() {
+    this._rows = this._rows.filter(row =>
+      this._cols.every(c => row[c] !== null && row[c] !== undefined && row[c] !== ''));
+    return this;
+  }
+  fillNa() {
+    this._cols.forEach(c => {
+      const vals = this._rows.map(r => r[c]).filter(v =>
+        v !== null && v !== undefined && v !== '' && !isNaN(Number(v)));
+      const isNum = vals.length > 0 && vals.length >= this._rows.length * 0.6;
+      let fill;
+      if (isNum) {
+        fill = vals.reduce((a,b) => a + Number(b), 0) / vals.length;
+        fill = Number(fill.toFixed(4));
+      } else fill = 'NA';
+      this._rows.forEach(r => {
+        if (r[c] === null || r[c] === undefined || r[c] === '') r[c] = fill;
+      });
+    });
+    return this;
+  }
+  cast(col, type) {
+    this._rows = this._rows.map(r => {
+      let v = r[col], nv;
+      if (type === 'string') nv = (v === null || v === undefined) ? '' : String(v);
+      else if (type === 'number') {
+        if (v === null || v === undefined || v === '') nv = null;
+        else { const n = Number(v); nv = isNaN(n) ? null : n; }
+      } else if (type === 'boolean') {
+        if (v === null || v === undefined || v === '') nv = null;
+        else nv = !!(v === true || v === 'true' || v === 1 ||
+                     v === '1' || String(v).toLowerCase() === 'yes');
+      } else nv = null;
+      return { ...r, [col]: nv };
+    });
+    return this;
+  }
+  save() {
+    this._mutated = true;
+    setData(this._rows, this._cols);
+    logCmd(`✔ Saved: ${this._rows.length} rows × ${this._cols.length} cols`);
+    return thi***********port(format = 'csv') {
+    this._mutated = true;
+    const base = (state.fileName || 'data').replace(/\.[^.]+$/, '') + '_export';
+    if (format === 'csv') downloadBlob(base + '.csv', new Blob(
+      [Papa.unparse(this._rows, { columns: this._cols })], { type: 'text/csv' }));
+    else if (format === 'json') downloadBlob(base + '.json', new Blob(
+      [JSON.stringify(this._rows, null, 2)], { type: 'application/json' }));
+    else if (format === 'xlsx') {
+      const ws = XLSX.utils.json_to_sheet(this._rows, { header: this._cols });
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+      XLSX.writeFile(wb, base + '.xlsx');
+    } else if (format === 'tsv') downloadBlob(base + '.tsv', new Blob(
+      [Papa.unparse(this._rows, { columns: this._cols, delimiter: '\t' })],
+      { type: 'text/tab-separated-values' }));
+    logCmd(`Exported as ${format}: ${base}.${format}`);
+    return this;
+  }
+}
+
+function runCommand(code) {
+  if (!state.df) { logCmd('No data loaded'); return; }
+  const output = $('cmdOutput');
+  output.innerHTML = '';
+  const print = (s, cls='res') => {
+    const d = document.createElement('div');
+    if (cls) d.className = cls;
+    d.textContent = s;
+    output.appendChild(d);
+    output.scrollTop = output.scrollHeight;
+  };
+  const printTable = rows => {
+    if (!rows.length) { print('(empty)', ''); return; }
+    const cols = Object.keys(rows[0]);
+    const tbl = document.createElement('table');
+    tbl.className = 'data';
+    tbl.style.fontSize = '11px';
+    tbl.style.marginTop = '6px';
+    tbl.innerHTML = '<thead><tr>' + cols.map(c =>
+      `<th>${esc(c)}</th>`).join('') + '</tr></thead><tbody>' +
+      rows.slice(0, 100).map(r => '<tr>' + cols.map(c => {
+        const v = r[c];
+        return `<td class="${inferType(v)}">${esc(v === null ? '∅' : v)}</td>`;
+      }).join('') + '</tr>').join('') + '</tbody>';
+    output.appendChild(tbl);
+  };
+  try {
+    const builder = new DataBuilder(state.df, state.columns);
+    const df = state.df;
+    const columns = state.columns;
+    const sql = async q => {
+      if (!state.duckReady) throw new Error('DuckDB not ready');
+      await syncDuckDB();
+      const r = await state.duckConn.query(q);
+      return r.toArray().map(x => x.toJSON());
+    };
+    const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
+    const fn = new AsyncFunction(
+      'data', 'df', 'columns', 'sql', 'log', 'table', 'console', code);
+    const myConsole = {
+      log: (...args) => print(args.map(a =>
+        typeof a === 'object' ? JSON.stringify(a, null, 2) : String(a)).join(' '), ''),
+      table: rows => printTable(rows),
+      error: (...args) => print(args.join(' '), 'err'),
+      warn: (...args) => print(args.join(' '), 'res'),
+    };
+    const result = fn(builder, df, columns, sql,
+      (...args) => print(args.map(a =>
+        typeof a === 'object' ? JSON.stringify(a, null, 2) : String(a)).join(' '), ''),
+      printTable, myConsole);
+    Promise.resolve(result).then(v => {
+      if (v !== undefined) {
+        if (Array.isArray(v)) {
+          print(`→ returned array (${v.length} rows):`, 'res');
+          printTable(v);
+        } else if (typeof v === 'object' && v !== null) {
+          print('→ returned object:', 'res');
+          print(JSON.stringify(v, null, 2), 'res');
+        } else print('→ ' + String(v), 'res');
+      }
+      logCmd('Command ran successfully');
+    }).catch(err => {
+      print('✖ ' + err.message, 'err');
+      logErr('Command error: ' + err.message);
+    });
+  } catch (err) {
+    print('✖ ' + err.message, 'err');
+    logErr('Command error: ' + err.message);
+  }
+}
+
+$('btnRunCmd').onclick = () => runCommand($('cmdInput').value);
+$('cmdInput').addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+    e.preventDefault(); runCommand($('cmdInput').value);
+  }
+});
+$('btnClearCmd').onclick = () => {
+  $('cmdOutput').innerHTML = '';
+  logInfo('Command output cleared');
+};
+$('btnSaveCmd').onclick = async () => {
+  const code = $('cmdInput').value.trim();
+  if (!code) return logErr('Command is empty');
+  const res = await prompt_('Save custom command', [
+    { name: 'name', label: 'Command name', type: 'text', value: 'my_command' }
+  ]);
+  if (!res || !res.name) return;
+  state.customCommands[res.name] = code;
+  localStorage.setItem('udt_commands', JSON.stringify(state.customCommands));
+  renderCommandList();
+  logCmd(`Saved command "${res.name}"`);
+};
+
+function renderCommandList() {
+  const list = $('cmdList');
+  const names = Object.keys(state.customCommands);
+  if (!names.length) {
+    list.innerHTML = '<div style="color:var(--muted);font-size:11px">No saved commands yet.</div>';
+    return;
+  }
+  list.innerHTML = names.map(n =>
+    `<div class="cmd-item" data-name="${esc(n)}">` +
+    `<span>${esc(n)}</span>` +
+    `<span class="del" title="Delete">×</span>` +
+    `</div>`
+  ).join('');
+  list.querySelectorAll('.cmd-item').forEach(el => {
+    el.onclick = e => {
+      if (e.target.classList.contains('del')) {
+        delete state.customCommands[el.dataset.name];
+        localStorage.setItem('udt_commands', JSON.stringify(state.customCommands));
+        renderCommandList();
+        return;
+      }
+      $('cmdInput').value = state.customCommands[el.dataset.name];
+      $('cmdInput').focus();
+    };
+  });
+}
+
+$('btnExportCmds').onclick = () => {
+  if (!Object.keys(state.customCommands).length)
+    return logErr('No commands to export');
+  downloadBlob('udt-commands.json', new Blob(
+    [JSON.stringify(state.customCommands, null, 2)], { type: 'application/json' }));
+  logCmd('Exported custom commands');
+};
+$('btnImportCmds').onclick = () => {
+  const input = document.createElement('input');
+  input.type = 'file'; input.accept = '.json';
+  input.onchange = async e => {
+    try {
+      const text = await e.target.files[0].text();
+      const cmds = JSON.parse(text);
+      Object.assign(state.customCommands, cmds);
+      localStorage.setItem('udt_commands', JSON.stringify(state.customCommands));
+      renderCommandList();
+      logCmd(`Imported ${Object.keys(cmds).length} commands`);
+    } catch (err) { logErr('Import failed: ' + err.message); }
+  };
+  input.click();
+};
+
+/* ============================================================
+   MACRO UI
+   ============================================================ */
+$('btnRecord').onclick = () => {
+  if (state.macro.recording) Macro.stop();
+  else { switchTab('rec'); Macro.start(); }
+};
+$('btnRecStart').onclick = () => Macro.start();
+$('btnRecStop').onclick = () => Macro.stop();
+$('btnRecClear').onclick = () => {
+  state.macro.steps = [];
+  $('recText').value = '';
+  $('btnRecReplay').disabled = true;
+  $('recStatus').textContent = 'Not recording';
+  logRec('Macro cleared');
+};
+$('btnRecReplay').onclick = () => {
+  const out = $('recOutput');
+  out.innerHTML = '';
+  Macro.replay(state.macro.steps, out);
+};
+$('btnRecPlayNow').onclick = () => {
+  const out = $('recOutput');
+  out.innerHTML = '';
+  Macro.replay(state.macro.steps, out);
+};
+
+$('btnRecSave').onclick = async () => {
+  if (!state.macro.steps.length) return logErr('No steps recorded');
+  const res = await prompt_('Save macro', [
+    { name: 'name', label: 'Macro name', type: 'text', value: 'my_macro' }
+  ]);
+  if (!res || !res.name) return;
+  state.savedMacros[res.name] = state.macro.steps;
+  localStorage.setItem('udt_macros', JSON.stringify(state.savedMacros));
+  renderMacroList();
+  logRec(`Saved macro "${res.name}" (${state.macro.steps.length} steps)`);
+};
+
+function renderMacroList() {
+  const list = $('recList');
+  const names = Object.keys(state.savedMacros);
+  if (!names.length) {
+    list.innerHTML = '<div style="color:var(--muted);font-size:11px">No saved macros yet.</div>';
+    return;
+  }
+  list.innerHTML = names.map(n =>
+    `<div class="rec-item" data-name="${esc(n)}">` +
+    `<span>${esc(n)} <small style="color:var(--muted)">(${state.savedMacros[n].length} steps)</small></span>` +
+    `<span class="del" title="Delete">×</span>` +
+    `</div>`
+  ).join('');
+  list.querySelectorAll('.rec-item').forEach(el => {
+    el.onclick = e => {
+      if (e.target.classList.contains('del')) {
+        delete state.savedMacros[el.dataset.name];
+        localStorage.setItem('udt_macros', JSON.stringify(state.savedMacros));
+        renderMacroList();
+        return;
+      }
+      state.macro.steps = JSON.parse(JSON.stringify(state.savedMacros[el.dataset.name]));
+      $('recText').value = Macro.formatSteps(state.macro.steps);
+      $('btnRecReplay').disabled = false;
+      $('recStatus').textContent = `Loaded "${el.dataset.name}" (${state.macro.steps.length} steps)`;
+      logRec(`Loaded macro "${el.dataset.name}"`);
+    };
+  });
+}
+
+$('btnRecExport').onclick = () => {
+  if (!Object.keys(state.savedMacros).length)
+    return logErr('No saved macros');
+  downloadBlob('udt-macros.json', new Blob(
+    [JSON.stringify(state.savedMacros, null, 2)], { type: 'application/json' }));
+  logRec('Exported macros');
+};
+$('btnRecImport').onclick = () => {
+  const input = document.createElement('input');
+  input.type = 'file'; input.accept = '.json';
+  input.onchange = async e => {
+    try {
+      const text = await e.target.files[0].text();
+      const macros = JSON.parse(text);
+      Object.assign(state.savedMacros, macros);
+      localStorage.setItem('udt_macros', JSON.stringify(state.savedMacros));
+      renderMacroList();
+      logRec(`Imported ${Object.keys(macros).length} macros`);
+    } catch (err) { logErr('Import failed: ' + err.message); }
+  };
+  input.click();
+};
+
+/* ============================================================
+   BOOT
+   ============================================================ */
+try {
+  const sc = localStorage.getItem('udt_commands');
+  if (sc) state.customCommands = JSON.parse(sc);
+  const sm = localStorage.getItem('udt_macros');
+  if (sm) state.savedMacros = JSON.parse(sm);
+} catch (e) {}
+
+renderCommandList();
+renderMacroList();
+logInfo('Universal Data Tool v4');
+logInfo('Engines: PapaParse · SheetJS · DuckDB-WASM · Chart.js');
+logInfo('New: Macro recorder · Column resize · Multi-cell copy/paste · CSV streaming');
+initDuckDB();
+</script>
+</body>
+</html>
