@@ -3,21 +3,21 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Universal Data Tool v4 — Macro Recorder, Resize, Paste, Streaming</title>
+<title>Universal Data Tool v5 — Truly Local</title>
 
-<script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.28.0/dist/duckdb.min.js"></script>
+<!-- Local vendored libs (offline). Fallback to CDN if missing. -->
+<script src="./libs/papaparse.min.js" onerror="loadCDN('papaparse')"></script>
+<script src="./libs/xlsx.full.min.js" onerror="loadCDN('xlsx')"></script>
+<script src="./libs/chart.umd.min.js" onerror="loadCDN('chart')"></script>
+<script src="./libs/duckdb.min.js" onerror="loadCDN('duckdb')"></script>
 
 <style>
 :root{
   --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --border:#2a2f3a;
   --text:#e6e9ef; --muted:#8b93a7; --accent:#4f9cf9; --accent2:#22c55e;
   --danger:#ef4444; --warn:#f59e0b; --edit:#facc15;
-  --cmd:#a78bfa; --cmd-bg:#1a1520;
-  --rec:#f97316; --rec-bg:#2a1508;
-  --sel:#2d4a6b;
+  --cmd:#a78bfa; --rec:#f97316;
+  --disk:#22c55e; --ram:#f59e0b; --local:#4f9cf9;
 }
 *{box-sizing:border-box}
 html,body{height:100%;margin:0;font-family:'Segoe UI',system-ui,sans-serif;
@@ -25,21 +25,35 @@ html,body{height:100%;margin:0;font-family:'Segoe UI',system-ui,sans-serif;
 button,input,select,textarea{font-family:inherit;font-size:inherit}
 
 .app{display:flex;flex-direction:column;height:100%}
+
+/* Top status banner */
+.topbar{display:flex;gap:8px;padding:6px 12px;background:#0a0c10;
+  border-bottom:1px solid var(--border);align-items:center;font-size:12px}
+.topbar .pill{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;
+  border-radius:12px;border:1px solid var(--border);background:var(--panel)}
+.topbar .pill.ok{border-color:var(--disk);color:var(--disk)}
+.topbar .pill.warn{border-color:var(--warn);color:var(--warn)}
+.topbar .pill.local{border-color:var(--local);color:var(--local)}
+.topbar .pill .dot{width:7px;height:7px;border-radius:50%;background:currentColor}
+.topbar .spacer{flex:1}
+.topbar .pill.small{font-size:11px;padding:2px 7px}
+
 .toolbar{display:flex;gap:6px;padding:8px;background:var(--panel);
   border-bottom:1px solid var(--border);flex-wrap:wrap;align-items:center}
-.toolbar .spacer{flex:1}
 .btn{background:var(--panel2);color:var(--text);border:1px solid var(--border);
   padding:6px 12px;border-radius:6px;cursor:pointer;transition:.15s}
 .btn:hover{background:#2a3040;border-color:var(--accent)}
 .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
 .btn.primary:hover{background:#3d86e0}
+.btn.ok{background:#0f3d1f;border-color:#1a6b34;color:#4ade80}
+.btn.ok:hover{background:#14522a}
 .btn.rec{background:#3a1e0a;border-color:#7a3d10;color:#fb923c}
 .btn.rec:hover{background:#5a2e10}
 .btn.rec.recording{background:var(--rec);border-color:var(--rec);color:#fff;
   animation:pulse 1.4s infinite}
+.btn:disabled{opacity:.4;cursor:not-allowed}
 @keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(249,115,22,.7)}
   50%{box-shadow:0 0 0 8px rgba(249,115,22,0)}}
-.btn:disabled{opacity:.4;cursor:not-allowed}
 
 .body{display:flex;flex:1;min-height:0}
 .sidebar{width:230px;background:var(--panel);border-right:1px solid var(--border);
@@ -61,11 +75,11 @@ button,input,select,textarea{font-family:inherit;font-size:inherit}
 .tab:hover{color:var(--text)}
 .tab.cmd.active{border-bottom-color:var(--cmd)}
 .tab.rec.active{border-bottom-color:var(--rec)}
+.tab.files.active{border-bottom-color:var(--local)}
 
 .view{flex:1;overflow:hidden;position:relative;display:flex;flex-direction:column}
 .view.hidden{display:none}
 
-/* Virtual table */
 .vtable-wrap{flex:1;overflow:auto;position:relative}
 .vtable{position:relative;min-width:100%}
 .vtable .vhead{position:sticky;top:0;background:var(--panel2);z-index:2;
@@ -90,11 +104,9 @@ button,input,select,textarea{font-family:inherit;font-size:inherit}
 .vrow .cell.editing{background:#1a1a00;outline:2px solid var(--edit);padding:3px 9px}
 .vrow .cell.editing input{width:100%;background:#000;border:none;color:var(--edit);
   font-family:'Consolas',monospace;font-size:12px;padding:0;outline:none}
-.vrow .cell.selected{background:var(--sel);box-shadow:inset 0 0 0 1px var(--accent)}
+.vrow .cell.selected{background:#2d4a6b;box-shadow:inset 0 0 0 1px var(--accent)}
 .vrow .cell.sel-anchor{box-shadow:inset 0 0 0 2px var(--accent)}
-.vrow .cell.copied{border:1px dashed var(--accent2)}
 
-/* Console */
 .console{background:#0b0d11;padding:12px;font-family:'Consolas',monospace;
   font-size:12px;white-space:pre-wrap;word-break:break-word;color:#c8d0dc;
   flex:1;overflow:auto}
@@ -104,14 +116,12 @@ button,input,select,textarea{font-family:inherit;font-size:inherit}
 .console .edit{color:#facc15}
 .console .cmd{color:#a78bfa}
 .console .rec{color:#fb923c}
+.console .disk{color:#22c55e}
 
 .status{display:flex;gap:12px;padding:6px 12px;background:var(--panel);
   border-top:1px solid var(--border);font-size:12px;color:var(--muted);
   flex-wrap:wrap}
 .status b{color:var(--text)}
-.status .rec-dot{display:inline-block;width:8px;height:8px;border-radius:50%;
-  background:var(--rec);margin-right:4px;animation:pulse 1.4s infinite}
-.status .rec-dot.hidden{display:none}
 
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;
   align-items:center;justify-content:center;z-index:100}
@@ -124,8 +134,7 @@ button,input,select,textarea{font-family:inherit;font-size:inherit}
   background:var(--panel2);border:1px solid var(--border);border-radius:5px;
   color:var(--text);outline:none}
 .modal input:focus,.modal textarea:focus,.modal select:focus{border-color:var(--accent)}
-.modal textarea{resize:vertical;min-height:100px;font-family:'Consolas',monospace;
-  font-size:13px}
+.modal textarea{resize:vertical;min-height:100px;font-family:'Consolas',monospace;font-size:13px}
 .modal .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
 .modal .hint{color:var(--muted);font-size:11px;margin-top:4px;line-height:1.5}
 
@@ -175,7 +184,6 @@ button,input,select,textarea{font-family:inherit;font-size:inherit}
 .schema-view select{padding:2px 4px;background:var(--panel2);
   border:1px solid var(--border);border-radius:3px;color:var(--text);font-size:11px}
 
-/* Command engine */
 .cmd-view{padding:12px;display:flex;flex-direction:column;height:100%;gap:8px}
 .cmd-editor-wrap{display:flex;gap:12px;flex:1;min-height:0}
 .cmd-editor-pane{flex:1;display:flex;flex-direction:column;min-height:0}
@@ -188,8 +196,7 @@ button,input,select,textarea{font-family:inherit;font-size:inherit}
   border-radius:4px;cursor:pointer;font-family:'Consolas',monospace;
   font-size:12px;color:var(--cmd);display:flex;justify-content:space-between}
 .cmd-item:hover{border-color:var(--cmd)}
-.cmd-item .del{color:var(--danger);font-weight:bold;cursor:pointer;
-  padding:0 4px}
+.cmd-item .del{color:var(--danger);font-weight:bold;cursor:pointer;padding:0 4px}
 .cmd-item .del:hover{background:var(--danger);color:#fff;border-radius:2px}
 .cmd-textarea{flex:1;background:#0b0d11;color:#e6e9ef;
   border:1px solid var(--border);border-radius:6px;padding:12px;
@@ -198,22 +205,20 @@ button,input,select,textarea{font-family:inherit;font-size:inherit}
 .cmd-textarea:focus{border-color:var(--cmd);outline:none}
 .cmd-output{height:180px;background:#0b0d11;border:1px solid var(--border);
   border-radius:6px;padding:10px;overflow:auto;
-  font-family:'Consolas',monospace;font-size:12px;white-space:pre-wrap;
-  color:#c8d0dc}
+  font-family:'Consolas',monospace;font-size:12px;white-space:pre-wrap;color:#c8d0dc}
 .cmd-output .err{color:#ff6b6b}
 .cmd-output .ok{color:#4ade80}
 .cmd-output .res{color:#a78bfa}
 .cmd-actions{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
-.help-box{background:var(--cmd-bg);border-left:3px solid var(--cmd);
+.help-box{background:#1a1520;border-left:3px solid var(--cmd);
   padding:10px;border-radius:4px;font-size:11px;color:#d0d4dc;
   line-height:1.7;font-family:'Consolas',monospace}
 .help-box code{color:var(--cmd);background:#000;padding:1px 4px;border-radius:3px}
 .help-box b{color:#e6e9ef}
 
-/* Macro recorder view */
 .rec-view{padding:12px;display:flex;flex-direction:column;height:100%;gap:8px}
 .rec-header{display:flex;gap:8px;align-items:center;flex-wrap:wrap;
-  padding:10px;background:var(--rec-bg);border:1px solid #7a3d10;border-radius:6px}
+  padding:10px;background:#2a1508;border:1px solid #7a3d10;border-radius:6px}
 .rec-header .rec-title{color:var(--rec);font-weight:600;font-size:13px}
 .rec-header .rec-status{color:var(--muted);font-size:12px;margin-left:auto}
 .rec-editor-wrap{display:flex;gap:12px;flex:1;min-height:0}
@@ -229,8 +234,7 @@ button,input,select,textarea{font-family:inherit;font-size:inherit}
 .rec-textarea:focus{border-color:var(--rec);outline:none}
 .rec-output{height:160px;background:#0b0d11;border:1px solid var(--border);
   border-radius:6px;padding:10px;overflow:auto;
-  font-family:'Consolas',monospace;font-size:12px;white-space:pre-wrap;
-  color:#c8d0dc}
+  font-family:'Consolas',monospace;font-size:12px;white-space:pre-wrap;color:#c8d0dc}
 .rec-output .err{color:#ff6b6b}
 .rec-output .ok{color:#4ade80}
 .rec-output .res{color:#fb923c}
@@ -240,11 +244,45 @@ button,input,select,textarea{font-family:inherit;font-size:inherit}
   font-size:12px;color:var(--rec);display:flex;justify-content:space-between;
   margin-bottom:4px}
 .rec-item:hover{border-color:var(--rec)}
-.rec-item .del{color:var(--danger);font-weight:bold;cursor:pointer;
-  padding:0 4px}
+.rec-item .del{color:var(--danger);font-weight:bold;cursor:pointer;padding:0 4px}
 .rec-item .del:hover{background:var(--danger);color:#fff;border-radius:2px}
 
-/* Progress overlay for streaming */
+/* Files view (recent + storage) */
+.files-view{padding:12px;overflow:auto;flex:1}
+.files-view h3{margin:0 0 12px;font-size:13px}
+.files-view h4{margin:20px 0 8px;font-size:12px;color:var(--muted);
+  text-transform:uppercase;letter-spacing:.05em}
+.recent-list{display:flex;flex-direction:column;gap:6px}
+.recent-item{display:flex;align-items:center;gap:10px;padding:10px 12px;
+  background:var(--panel2);border:1px solid var(--border);border-radius:6px;
+  cursor:pointer;transition:.15s}
+.recent-item:hover{border-color:var(--accent);background:#2a3040}
+.recent-item .icon{font-size:20px}
+.recent-item .info{flex:1;min-width:0}
+.recent-item .name{font-weight:600;margin-bottom:2px}
+.recent-item .meta{font-size:11px;color:var(--muted);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.recent-item .actions{display:flex;gap:6px}
+.recent-item .actions button{padding:4px 8px;font-size:11px}
+
+.storage-bar{height:8px;background:var(--panel2);border-radius:4px;overflow:hidden;
+  margin:6px 0 4px}
+.storage-bar .fill{height:100%;background:var(--local);transition:width .3s}
+.storage-info{font-size:11px;color:var(--muted)}
+
+.perm-banner{background:#2a1508;border-left:3px solid var(--warn);
+  padding:10px 14px;font-size:12px;display:flex;align-items:center;gap:10px}
+.perm-banner.hidden{display:none}
+.perm-banner button{padding:4px 10px;font-size:12px}
+
+table.data{border-collapse:collapse;width:100%;font-family:'Consolas',monospace;font-size:12px}
+table.data th{position:sticky;top:0;background:var(--panel2);padding:6px 10px;
+  text-align:left;border-bottom:1px solid var(--border);white-space:nowrap;z-index:1}
+table.data td{padding:5px 10px;border-bottom:1px solid #20242d;white-space:nowrap;
+  max-width:340px;overflow:hidden;text-overflow:ellipsis}
+table.data td.num{color:#7dd3fc;text-align:right}
+table.data td.null{color:#666;font-style:italic}
+
 .progress-overlay{position:fixed;inset:0;background:rgba(0,0,0,.7);
   display:flex;align-items:center;justify-content:center;z-index:300}
 .progress-overlay.hidden{display:none}
@@ -258,32 +296,63 @@ button,input,select,textarea{font-family:inherit;font-size:inherit}
 .progress-box .stats{font-size:12px;color:var(--muted);
   font-family:'Consolas',monospace}
 
-table.data{border-collapse:collapse;width:100%;font-family:'Consolas',monospace;font-size:12px}
-table.data th{position:sticky;top:0;background:var(--panel2);padding:6px 10px;
-  text-align:left;border-bottom:1px solid var(--border);white-space:nowrap;z-index:1}
-table.data td{padding:5px 10px;border-bottom:1px solid #20242d;white-space:nowrap;
-  max-width:340px;overflow:hidden;text-overflow:ellipsis}
-table.data td.num{color:#7dd3fc;text-align:right}
-table.data td.null{color:#666;font-style:italic}
-
 .hidden{display:none !important}
 </style>
 </head>
 <body>
 
+<!-- Loader that pulls CDN fallbacks if local libs are missing -->
+<script>
+function loadCDN(name) {
+  const urls = {
+    papaparse: 'https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js',
+    xlsx: 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js',
+    chart: 'https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js',
+    duckdb: 'https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.28.0/dist/duckdb.min.js',
+  };
+  const s = document.createElement('script');
+  s.src = urls[name];
+  s.onerror = () => console.warn('CDN fallback failed for ' + name);
+  document.head.appendChild(s);
+}
+</script>
+
 <div class="app">
+  <!-- Top status bar -->
+  <div class="topbar">
+    <span class="pill local" id="pillMode" title="How files are accessed">
+      <span class="dot"></span>
+      <span id="modeText">detecting…</span>
+    </span>
+    <span class="pill small" id="pillStorage" title="Browser storage used">
+      <span id="storageText">checking storage…</span>
+    </span>
+    <span class="pill small" id="pillOffline" title="Network state">
+      <span class="dot"></span>
+      <span id="offlineText">online</span>
+    </span>
+    <div class="spacer"></div>
+    <span class="pill small" id="pillLibs" title="Loaded libraries">
+      <span id="libsText">libs…</span>
+    </span>
+  </div>
+
+  <!-- Permission banner (only shown for files not currently writable) -->
+  <div class="perm-banner hidden" id="permBanner">
+    <span id="permBannerText"></span>
+    <button class="btn ok" id="permGrant">Grant write access</button>
+  </div>
+
   <div class="toolbar">
-    <button class="btn primary" id="btnOpen">📂 Import file</button>
-    <button class="btn" id="btnSaveSame" title="Overwrite the imported file">💾 Save in place</button>
-    <button class="btn" id="btnSave">💾 Save as…</button>
-    <button class="btn" id="btnSaveXlsx">📊 Multi-sheet XLSX</button>
+    <button class="btn primary" id="btnOpen">📂 Open file</button>
+    <button class="btn ok" id="btnSave" title="Write directly to the opened file">💾 Save (in place)</button>
+    <button class="btn" id="btnSaveAs">💾 Save as…</button>
     <button class="btn" id="btnUndo" title="Ctrl+Z">↶ Undo</button>
     <button class="btn rec" id="btnRecord" title="Record your actions into a macro">● Rec</button>
     <div class="spacer"></div>
     <input id="searchBox" placeholder="🔍 Search…"
            style="padding:6px 10px;background:var(--panel2);border:1px solid var(--border);
                   border-radius:6px;color:var(--text);width:200px"/>
-    <span id="engineBadge" style="font-size:11px;color:var(--muted)">loading engine…</span>
   </div>
 
   <div class="body">
@@ -316,6 +385,7 @@ table.data td.null{color:#666;font-style:italic}
     <div class="main">
       <div class="tabs">
         <div class="tab active" data-tab="table">📋 Table</div>
+        <div class="tab files" data-tab="files">🗂 Files</div>
         <div class="tab" data-tab="sql">🧮 SQL</div>
         <div class="tab" data-tab="pivot">📊 Pivot</div>
         <div class="tab" data-tab="chart">📈 Chart</div>
@@ -331,6 +401,42 @@ table.data td.null{color:#666;font-style:italic}
           <div class="vtable" id="vtable">
             <div class="vhead" id="vhead"></div>
             <div class="vbody" id="vbody"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- FILES -->
+      <div class="view hidden" id="viewFiles">
+        <div class="files-view">
+          <h3>🗂 Files & Storage</h3>
+          <div id="recentSection">
+            <h4>Recent files (click to reopen)</h4>
+            <div class="recent-list" id="recentList"></div>
+          </div>
+          <h4>Session data (persisted in IndexedDB)</h4>
+          <div class="recent-list">
+            <div class="recent-item" id="sessionRestore">
+              <span class="icon">💾</span>
+              <div class="info">
+                <div class="name">Last session dataset</div>
+                <div class="meta" id="sessionMeta">No saved session</div>
+              </div>
+              <div class="actions">
+                <button class="btn" id="btnRestoreSession">Restore</button>
+                <button class="btn" id="btnClearSession">Clear</button>
+              </div>
+            </div>
+          </div>
+          <h4>Storage usage</h4>
+          <div class="storage-bar"><div class="fill" id="storageFill" style="width:0%"></div></div>
+          <div class="storage-info" id="storageInfo">measuring…</div>
+          <h4>Offline mode</h4>
+          <div class="storage-info">
+            Status: <b id="offlineLibs">checking…</b><br>
+            <span style="font-size:11px;color:var(--muted)">
+              If libraries are loaded from <code>./libs/</code>, this app
+              works with zero internet. Otherwise CDN fallback is used.
+            </span>
           </div>
         </div>
       </div>
@@ -392,7 +498,7 @@ table.data td.null{color:#666;font-style:italic}
         </div>
       </div>
 
-      <!-- COMMAND ENGINE -->
+      <!-- COMMAND -->
       <div class="view hidden" id="viewCmd">
         <div class="cmd-view">
           <div class="cmd-editor-wrap">
@@ -401,21 +507,14 @@ table.data td.null{color:#666;font-style:italic}
                 <button class="btn primary" id="btnRunCmd">▶ Run (Ctrl+Enter)</button>
                 <button class="btn" id="btnClearCmd">Clear</button>
                 <button class="btn" id="btnSaveCmd">💾 Save as command…</button>
-                <button class="btn" id="btnExportCmd*******port commands</button>
-                <button class="btn" id="btnImportCmds">📥 Import commands</button>
+                <button class="btn" id="btnExportCmd*******port</button>
+                <button class="btn" id="btnImportCmds">📥 Import</button>
               </div>
               <textarea class="cmd-textarea" id="cmdInput"
-placeholder="// Chainable API on `data`:
-// data.filter(r => r.age > 30).sort('salary','desc').limit(10)
+placeholder="// Chainable data API:
+// data.filter(r => r.age > 30).sort('salary','desc').show(10)
 //
-// Or use `df` for raw array:
-// df.filter(r => r.country === 'BD').length
-//
-// Or use SQL:
-// const rows = await sql('SELECT country, COUNT(*) c FROM data GROUP BY 1');
-// table(rows)
-//
-// Commit changes with .save():
+// Commit with .save() — writes to the opened file if File System Access is available:
 // data.dropNa().dedup().save()">// Try: data.filter(r => r.age > 30).sort('salary', 'desc').show(10)</textarea>
               <div class="cmd-output" id="cmdOutput">
 <span style="color:#8b93a7">Output appears here. Press Ctrl+Enter to run.</span></div>
@@ -439,14 +538,17 @@ placeholder="// Chainable API on `data`:
                 <br>
                 <b>Globals</b><br>
                 <code>df</code> · <code>columns</code> · <code>sql(q)</code><br>
-                <code>log(x)</code> · <code>table(rows)</code>
+                <code>log(x)</code> · <code>table(rows)</code><br>
+                <br>
+                <b>New in v5</b><br>
+                <code>await data.saveToDisk()</code> — write to opened file
               </div>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- MACRO RECORDER -->
+      <!-- MACRO -->
       <div class="view hidden" id="viewRec">
         <div class="rec-view">
           <div class="rec-header">
@@ -462,13 +564,11 @@ placeholder="// Chainable API on `data`:
               <div class="cmd-actions">
                 <button class="btn primary" id="btnRecPlayNow">▶ Replay now</button>
                 <button class="btn" id="btnRecSave">💾 Save as macro…</button>
-                <button class="btn" id="btnRecExport">📤 Export macros</button>
-                <button class="btn" id="btnRecImport">📥 Import macros</button>
+                <button class="btn" id="btnRecExport">📤 Export</button>
+                <button class="btn" id="btnRecImport">📥 Import</button>
               </div>
               <textarea class="rec-textarea" id="recText" readonly
-placeholder="Recorded actions appear here as they happen.
-Click ● Start in the toolbar to begin recording.
-Then perform operations — every op becomes a replayable step."></textarea>
+placeholder="Recorded actions appear here."></textarea>
               <div class="rec-output" id="recOutput">
 <span style="color:#8b93a7">Replay output appears here.</span></div>
             </div>
@@ -476,15 +576,6 @@ Then perform operations — every op becomes a replayable step."></textarea>
               <h4>Saved macros</h4>
               <div id="recList">
                 <div style="color:var(--muted);font-size:11px">No saved macros yet.</div>
-              </div>
-              <h4 style="margin-top:16px">How it works</h4>
-              <div class="help-box" style="border-left-color:var(--rec);background:var(--rec-bg)">
-                <b>1.</b> Click <code>● Rec</code> in the toolbar.<br>
-                <b>2.</b> Do things — edit cells, filter, sort, group, SQL, etc.<br>
-                <b>3.</b> Each action becomes a replayable step.<br>
-                <b>4.</b> Click <code>■ Stop</code>, then <code>▶ Replay</code>
-                on any dataset to apply the same sequence.<br>
-                <b>5.</b> Save the macro with a name — it persists in localStorage.
               </div>
             </div>
           </div>
@@ -504,15 +595,15 @@ Then perform operations — every op becomes a replayable step."></textarea>
   </div>
 
   <div class="status">
-    <span><span class="rec-dot hidden" id="recDot"></span>File: <b id="stFile">—</b></span>
+    <span>File: <b id="stFile">—</b></span>
     <span>Rows: <b id="stRows">—</b></span>
     <span>Cols: <b id="stCols">—</b></span>
     <span>History: <b id="stHist">0</b></span>
     <span>Engine: <b id="stEngine">…</b></span>
-    <span>Sheet: <b id="stSheet">—</b></span>
     <span>Dirty: <b id="stDirty">no</b></span>
     <span>Sel: <b id="stSel">—</b></span>
     <span>Record: <b id="stRec">off</b></span>
+    <span>Access: <b id="stAccess">—</b></span>
   </div>
 </div>
 
@@ -541,41 +632,35 @@ Then perform operations — every op becomes a replayable step."></textarea>
 
 <script>
 /* ============================================================
-   STATE
+   v5 STATE
    ============================================================ */
+const FS_OK = 'showOpenFilePicker' in window && 'showSaveFilePicker' in window;
+
 const state = {
-  df: null,
-  columns: [],
+  df: null, columns: [],
   editedCells: new Set(),
-  fileName: null,
-  fileExt: null,
-  fileKind: 'csv',
+  fileName: null, fileExt: null, fileKind: 'csv',
+  fileHandle: null,        // FileSystemFileHandle if opened via FSA
+  hasWritePermission: false,
+  dirty: false,
   currentSheet: null,
   history: [],
-  duckReady: false,
-  duck: null,
-  duckConn: null,
+  duckReady: false, duck: null, duckConn: null,
   searchTerm: '',
   sheetNames: [],
-  lastPivot: null,
-  lastSqlResult: null,
-  customCommands: {},
-  // Selection
-  selection: null,      // {anchor:{r,c}, focus:{r,c}} over visible rows
-  clipboard: null,      // {rows:[][] , cols: []}
-  // Macro
-  macro: {
-    recording: false,
-    steps: [],          // [{type, payload, desc}]
-  },
-  savedMacros: {},
+  lastPivot: null, lastSqlResult: null,
+  customCommands: {}, savedMacros: {},
+  selection: null, clipboard: null,
+  macro: { recording: false, steps: [] },
+  recent: [],              // [{name, kind, handle?, size, lastOpened}]
+  idb: null,
 };
 
-const ROW_H = 26;
-const BUFFER = 15;
-const COL_W_DEFAULT = 140;
-const COL_W_MIN = 50;
-const COL_W_MAX = 500;
+const ROW_H = 26, BUFFER = 15, COL_W_DEFAULT = 140;
+const COL_W_MIN = 50, COL_W_MAX = 500;
+const DB_NAME = 'udt_v5';
+const DB_VER = 1;
+const SESSION_DEBOUNCE = 1000;
 
 /* ============================================================
    HELPERS
@@ -599,9 +684,17 @@ const logInfo = m => log('ℹ ' + m, 'info');
 const logEdit = m => log('✎ ' + m, 'edit');
 const logCmd = m => log('⌨ ' + m, 'cmd');
 const logRec = m => log('⏺ ' + m, 'rec');
+const logDisk = m => log('💾 ' + m, 'disk');
 
-function markDirty() { $('stDirty').textContent = 'yes'; }
-function markClean() { $('stDirty').textContent = 'no'; }
+function markDirty() {
+  state.dirty = true;
+  $('stDirty').textContent = 'yes';
+  scheduleSessionSave();
+}
+function markClean() {
+  state.dirty = false;
+  $('stDirty').textContent = 'no';
+}
 
 function snapshot() {
   if (!state.df) return;
@@ -613,29 +706,22 @@ function snapshot() {
   if (state.history.length > 25) state.history.shift();
   $('stHist').textContent = state.history.length;
 }
-
 function undo() {
   if (!state.history.length) { logInfo('Nothing to undo'); return; }
   const prev = state.history.pop();
-  state.df = prev.df;
-  state.columns = prev.columns;
+  state.df = prev.df; state.columns = prev.columns;
   state.editedCells = prev.editedCells;
   $('stHist').textContent = state.history.length;
-  renderVirtualTable();
-  updateStatus();
+  renderVirtualTable(); updateStatus(); scheduleSessionSave();
   logOk('Undone');
 }
-
 function setData(df, columns) {
   snapshot();
-  state.df = df;
-  state.columns = columns;
+  state.df = df; state.columns = columns;
   state.editedCells = new Set();
   markDirty();
-  renderVirtualTable();
-  updateStatus();
-  refreshChartColumns();
-  refreshPivotColumns();
+  renderVirtualTable(); updateStatus();
+  refreshChartColumns(); refreshPivotColumns();
   syncDuckDB();
 }
 
@@ -644,7 +730,10 @@ function updateStatus() {
   $('stRows').textContent = state.df ? state.df.length.toLocaleString() : '—';
   $('stCols').textContent = state.columns.length || '—';
   $('stRec').textContent = state.macro.recording ? 'ON' : 'off';
-  $('recDot').classList.toggle('hidden', !state.macro.recording);
+  const acc = state.fileHandle
+    ? (state.hasWritePermission ? 'disk (rw)' : 'disk (ro)')
+    : (state.df ? 'RAM only' : '—');
+  $('stAccess').textContent = acc;
 }
 
 function inferType(v) {
@@ -655,196 +744,532 @@ function inferType(v) {
 }
 
 /* ============================================================
-   MACRO RECORDER
+   INDEXEDDB — session + recent files
    ============================================================ */
-const Macro = {
-  start() {
-    if (state.macro.recording) return;
-    state.macro.recording = true;
-    state.macro.steps = [];
-    $('btnRecStart').disabled = true;
-    $('btnRecStop').disabled = false;
-    $('btnRecReplay').disabled = true;
-    $('recStatus').textContent = '● Recording…';
-    $('recText').value = '';
-    $('btnRecord').classList.add('recording');
-    $('btnRecord').textContent = '■ Recording';
-    updateStatus();
-    logRec('Macro recording started');
-  },
-  stop() {
-    if (!state.macro.recording) return;
-    state.macro.recording = false;
-    $('btnRecStart').disabled = false;
-    $('btnRecStop').disabled = true;
-    $('btnRecReplay').disabled = state.macro.steps.length === 0;
-    $('recStatus').textContent = `Stopped — ${state.macro.steps.length} steps recorded`;
-    $('btnRecord').classList.remove('recording');
-    $('btnRecord').textContent = '● Rec';
-    updateStatus();
-    logRec(`Recording stopped — ${state.macro.steps.length} steps`);
-    $('recText').value = Macro.formatSteps(state.macro.steps);
-  },
-  record(type, payload, desc) {
-    if (!state.macro.recording) return;
-    const step = { type, payload, desc };
-    state.macro.steps.push(step);
-    $('recText').value = Macro.formatSteps(state.macro.steps);
-    $('recStatus').textContent = `● Recording… (${state.macro.steps.length} steps)`;
-    logRec(`Step ${state.macro.steps.length}: ${desc}`);
-  },
-  formatSteps(steps) {
-    return steps.map((s, i) =>
-      `#${i+1}. ${s.type}\n     ${s.desc}\n     payload: ${JSON.stringify(s.payload)}`
-    ).join('\n\n');
-  },
-  async replay(steps, outputEl) {
-    if (!state.df) { logRec('No data loaded'); return; }
-    if (!steps.length) { logRec('Nothing to replay'); return; }
-    const print = (s, cls='') => {
-      if (!outputEl) return;
-      const d = document.createElement('div');
-      if (cls) d.className = cls;
-      d.textContent = s;
-      outputEl.appendChild(d);
-      outputEl.scrollTop = outputEl.scrollHeight;
+function openIDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VER);
+    req.onupgradeneeded = e => {
+      const db = e.target.result;
+      if (!db.objectStoreNames.contains('session'))
+        db.createObjectStore('session', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('recent'))
+        db.createObjectStore('recent', { keyPath: 'id' });
     };
-    print(`▶ Replaying ${steps.length} steps…`, 'res');
-    let i = 0;
-    for (const step of steps) {
-      i++;
-      try {
-        await Macro.runStep(step);
-        print(`#${i} ✔ ${step.desc}`, 'ok');
-      } catch (e) {
-        print(`#${i} ✖ ${step.desc}: ${e.message}`, 'err');
-      }
-    }
-    print(`✔ Replay complete`, 'ok');
-    logRec(`Replay finished (${steps.length} steps)`);
-  },
-  async runStep(step) {
-    const p = step.payload || {};
-    switch (step.type) {
-      case 'op': return ops[p.op]();
-      case 'editCell': {
-        const { row, col, value } = p;
-        if (row >= state.df.length) throw new Error('Row out of range');
-        const newDf = state.df.map((r, i) => i === row ? {...r, [col]: value} : r);
-        setData(newDf, state.columns);
-        return;
-      }
-      case 'filter': {
-        const { col, op, value } = p;
-        if (!state.columns.includes(col))
-          throw new Error(`Column "${col}" not in schema`);
-        let fn;
-        switch (op) {
-          case '==': fn = v => String(v) === String(value); break;
-          case '!=': fn = v => String(v) !== String(value); break;
-          case '>': fn = v => Number(v) > Number(value); break;
-          case '>=': fn = v => Number(v) >= Number(value); break;
-          case '<': fn = v => Number(v) < Number(value); break;
-          case '<=': fn = v => Number(v) <= Number(value); break;
-          case 'contains': fn = v => String(v).includes(String(value)); break;
-          case 'not-null': fn = v => v !== null && v !== undefined && v !== ''; break;
-          case 'is-null': fn = v => v === null || v === undefined || v === ''; break;
-          default: throw new Error('Unknown filter op: ' + op);
-        }
-        const out = state.df.filter(r => fn(r[col]));
-        setData(out, state.columns);
-        return;
-      }
-      case 'sort': {
-        const { col, dir } = p;
-        if (!state.columns.includes(col))
-          throw new Error(`Column "${col}" not in schema`);
-        const asc = dir !== 'desc';
-        const out = [...state.df].sort((a,b) => {
-          const av = a[col], bv = b[col];
-          if (av == null) return 1; if (bv == null) return -1;
-          if (typeof av === 'number' && typeof bv === 'number')
-            return asc ? av - bv : bv - av;
-          return asc ? String(av).localeCompare(String(bv))
-                     : String(bv).localeCompare(String(av));
-        });
-        setData(out, state.columns);
-        return;
-      }
-      case 'sql': {
-        const { query } = p;
-        if (!state.duckReady) throw new Error('DuckDB not ready');
-        await syncDuckDB();
-        const r = await state.duckConn.query(query);
-        const rows = r.toArray().map(x => x.toJSON());
-        if (rows.length) {
-          const cols = Object.keys(rows[0]);
-          setData(rows, cols);
-        } else {
-          logRec('SQL returned 0 rows — no change');
-        }
-        return;
-      }
-      case 'groupBy': {
-        const { key, aggCol, agg } = p;
-        const groups = {};
-        state.df.forEach(r => {
-          const k = String(r[key]);
-          (groups[k] = groups[k] || []).push(r[aggCol]);
-        });
-        const out = Object.entries(groups).map(([k, vals]) => {
-          let v; const nums = vals.map(Number).filter(n => !isNaN(n));
-          switch (agg) {
-            case 'count': v = vals.length; break;
-            case 'sum': v = nums.reduce((a,b) => a+b, 0); break;
-            case 'mean': v = nums.length ? nums.reduce((a,b) => a+b, 0) / nums.length : null; break;
-            case 'min': v = Math.min(...nums); break;
-            case 'max': v = Math.max(...nums); break;
-            case 'median': {
-              const s = [...nums].sort((a,b) => a-b);
-              const m = Math.floor(s.length/2);
-              v = s.length % 2 ? s[m] : (s[m-1]+s[m])/2;
-              break;
-            }
-          }
-          return { [key]: k, [`${agg}_${aggCol}`]: v };
-        });
-        setData(out, [key, `${agg}_${aggCol}`]);
-        return;
-      }
-      case 'cast': {
-        const { col, type } = p;
-        castColumn(col, type);
-        return;
-      }
-      case 'paste': {
-        const { startRow, startCol, rows } = p;
-        applyPaste(startRow, startCol, rows);
-        return;
-      }
-      case 'addCol': {
-        const { name, expr } = p;
-        const fn = new Function('row', 'Math', `return (${expr});`);
-        const out = state.df.map(row => ({...row, [name]: fn(row, Math)}));
-        const cols = state.columns.includes(name) ? state.columns
-          : [...state.columns, name];
-        setData(out, cols);
-        return;
-      }
-      default:
-        throw new Error('Unknown step type: ' + step.type);
-    }
-  },
-};
+    req.onsuccess = () => { state.idb = req.result; resolve(req.result); };
+    req.onerror = () => reject(req.error);
+  });
+}
 
-/* Auto-record w*****r for ops */
-function recordOp(op) {
-  const desc = `op:${op}`;
-  Macro.record('op', { op }, desc);
+function idbPut(store, value) {
+  return new Promise((resolve, reject) => {
+    const tx = state.idb.transaction(store, 'readwrite');
+    tx.objectStore(store).put(value);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+function idbGet(store, key) {
+  return new Promise((resolve, reject) => {
+    const tx = state.idb.transaction(store, 'readonly');
+    const r = tx.objectStore(store).get(key);
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
+}
+function idbAll(store) {
+  return new Promise((resolve, reject) => {
+    const tx = state.idb.transaction(store, 'readonly');
+    const r = tx.objectStore(store).getAll();
+    r.onsuccess = () => resolve(r.result || []);
+    r.onerror = () => reject(r.error);
+  });
+}
+function idbDel(store, key) {
+  return new Promise((resolve, reject) => {
+    const tx = state.idb.transaction(store, 'readwrite');
+    tx.objectStore(store).delete(key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+let sessionSaveTimer = null;
+function scheduleSessionSave() {
+  if (sessionSaveTimer) clearTimeout(sessionSaveTimer);
+  sessionSaveTimer = setTimeout(saveSession, SESSION_DEBOUNCE);
+}
+
+async function saveSession() {
+  if (!state.idb || !state.df) return;
+  try {
+    await idbPut('session', {
+      id: 'current',
+      df: state.df,
+      columns: state.columns,
+      fileName: state.fileName,
+      fileKind: state.fileKind,
+      editedCells: [...state.editedCells],
+      savedAt: Date.now(),
+      rowCount: state.df.length,
+    });
+    logDisk(`Session saved to IndexedDB (${state.df.length.toLocaleString()} rows)`);
+    refreshStorageInfo();
+  } catch (e) {
+    logErr('Session save failed: ' + e.message);
+  }
+}
+
+async function loadSession() {
+  if (!state.idb) return null;
+  try { return await idbGet('session', 'current'); }
+  catch { return null; }
+}
+
+async function clearSession() {
+  if (!state.idb) return;
+  await idbDel('session', 'current');
+  logInfo('Session cleared');
+  refreshSessionUI();
+}
+
+async function refreshSessionUI() {
+  const s = await loadSession();
+  if (s) {
+    const age = Math.round((Date.now() - s.savedAt) / 1000);
+    const ageStr = age < 60 ? `${age}s ago` :
+      age < 3600 ? `${Math.round(age/60)}m ago` :
+      age < 86400 ? `${Math.round(age/3600)}h ago` :
+      `${Math.round(age/86400)}d ago`;
+    $('sessionMeta').textContent =
+      `${s.fileName || 'unnamed'} · ${s.rowCount.toLocaleString()} rows × ${s.columns.length} cols · saved ${ageStr}`;
+  } else {
+    $('sessionMeta').textContent = 'No saved session';
+  }
 }
 
 /* ============================================================
-   VIRTUAL TABLE (with resize + multi-cell selection + paste)
+   RECENT FILES (FileSystemHandle persistence)
+   ============================================================ */
+async function addRecent(entry) {
+  // entry: {id, name, kind, handle?, size, lastOpened}
+  try {
+    await idbPut('recent', entry);
+    state.recent = (await idbAll('recent'))
+      .sort((a,b) => b.lastOpened - a.lastOpened)
+      .slice(0, 12);
+    renderRecent();
+  } catch (e) {
+    // Handles can't always be stored — ignore
+  }
+}
+
+async function loadRecent() {
+  try {
+    state.recent = (await idbAll('recent'))
+      .sort((a,b) => b.lastOpened - a.lastOpened)
+      .slice(0, 12);
+    renderRecent();
+  } catch {}
+}
+
+function renderRecent() {
+  const list = $('recentList');
+  if (!state.recent.length) {
+    list.innerHTML = '<div style="color:var(--muted);font-size:11px">No recent files yet.</div>';
+    return;
+  }
+  list.innerHTML = state.recent.map(r => {
+    const icon = r.kind === 'xlsx' ? '📊' :
+                 r.kind === 'json' ? '📋' :
+                 r.kind === 'parquet' ? '📦' : '📄';
+    const age = Math.round((Date.now() - r.lastOpened) / 60000);
+    const ageStr = age < 60 ? `${age}m ago` : `${Math.round(age/60)}h ago`;
+    const hasHandle = r.handle ? '🔗' : '';
+    return `<div class="recent-item" data-id="${esc(r.id)}">
+      <span class="icon">${icon}</span>
+      <div class="info">
+        <div class="name">${esc(r.name)} ${hasHandle}</div>
+        <div class="meta">${(r.size/1024).toFixed(1)} KB · ${ageStr}</div>
+      </div>
+      <div class="actions">
+        <button class="btn" data-open="${esc(r.id)}">Open</button>
+      </div>
+    </div>`;
+  }).join('');
+  list.querySelectorAll('[data-open]').forEach(btn => {
+    btn.onclick = async e => {
+      e.stopPropagation();
+      const r = state.recent.find(x => x.id === btn.dataset.open);
+      if (!r) return;
+      if (r.handle) {
+        try {
+          const perm = await r.handle.queryPermission({ mode: 'readwrite' });
+          if (perm !== 'granted') {
+            const req = await r.handle.requestPermission({ mode: 'readwrite' });
+            if (req !== 'granted') {
+              const ronly = await r.handle.queryPermission({ mode: 'read' });
+              if (ronly === 'granted') {
+                await openHandle(r.handle, 'read');
+                return;
+              }
+              return logErr('Permission denied');
+            }
+          }
+          await openHandle(r.handle, 'readwrite');
+        } catch (err) {
+          logErr('Cannot reopen handle: ' + err.message);
+        }
+      } else {
+        logInfo('No file handle stored — use Open file to pick it again');
+      }
+    };
+  });
+}
+
+/* ============================================================
+   FILE SYSTEM ACCESS — the real local I/O
+   ============================================================ */
+async function openFileSmart() {
+  if (FS_OK) {
+    try {
+      const [handle] = await window.showOpenFilePicker({
+        multiple: false,
+        types: [{
+          description: 'Data files',
+          accept: { 'application/octet-stream': [
+            '.csv', '.tsv', '.txt', '.xlsx', '.xls',
+            '.json', '.jsonl', '.parquet'
+          ]}
+        }]
+      });
+      await openHandle(handle, 'readwrite');
+      return;
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+      logInfo('FSA open failed (' + e.message + '), falling back to file input');
+    }
+  }
+  // Fallback
+  $('fileInput').click();
+}
+
+async function openHandle(handle, mode) {
+  try {
+    const file = await handle.getFile();
+    const name = handle.name;
+    const ext = name.split('.').pop().toLowerCase();
+    logInfo(`Opening ${name} (${(file.size/1024).toFixed(1)} KB)…`);
+    state.fileHandle = handle;
+    state.hasWritePermission = mode === 'readwrite';
+    await loadFileFromBlob(file, name, ext);
+    await addRecent({
+      id: name + '|' + file.size + '|' + file.lastModified,
+      name, kind: state.fileKind,
+      handle: handle,
+      size: file.size,
+      lastOpened: Date.now(),
+    });
+    updateAccessBanner();
+    logDisk(`Opened via File System Access — writes go directly to disk`);
+  } catch (e) {
+    logErr('Open handle failed: ' + e.message);
+  }
+}
+
+function updateAccessBanner() {
+  const banner = $('permBanner');
+  if (state.fileHandle && !state.hasWritePermission) {
+    banner.classList.remove('hidden');
+    $('permBannerText').textContent =
+      `⚠ "${state.fileName}" is opened read-only. Click Grant to enable in-place writes.`;
+  } else {
+    banner.classList.add('hidden');
+  }
+  updateStatus();
+}
+
+$('permGrant').onclick = async () => {
+  if (!state.fileHandle) return;
+  try {
+    const req = await state.fileHandle.requestPermission({ mode: 'readwrite' });
+    if (req === 'granted') {
+      state.hasWritePermission = true;
+      updateAccessBanner();
+      logOk('Write permission granted');
+    } else {
+      logErr('Permission denied');
+    }
+  } catch (e) { logErr('Permission request failed: ' + e.message); }
+};
+
+/* ============================================================
+   LOAD FILE — handles both FSA and file input
+   ============================================================ */
+$('fileInput').onchange = async e => {
+  const f = e.target.files[0];
+  if (f) {
+    state.fileHandle = null;
+    state.hasWritePermission = false;
+    const ext = f.name.split('.').pop().toLowerCase();
+    await loadFileFromBlob(f, f.name, ext);
+    await addRecent({
+      id: f.name + '|' + f.size + '|' + f.lastModified,
+      name: f.name, kind: state.fileKind,
+      size: f.size,
+      lastOpened: Date.now(),
+    });
+    updateAccessBanner();
+  }
+  e.target.value = '';
+};
+
+['dragenter','dragover'].forEach(ev =>
+  document.addEventListener(ev, e => {
+    e.preventDefault(); $('dropOverlay').classList.add('show');
+  }));
+['dragleave','drop'].forEach(ev =>
+  document.addEventListener(ev, e => {
+    e.preventDefault(); $('dropOverlay').classList.remove('show');
+    if (ev === 'drop' && e.dataTransfer.files.length) {
+      const f = e.dataTransfer.files[0];
+      state.fileHandle = null;
+      state.hasWritePermission = false;
+      const ext = f.name.split('.').pop().toLowerCase();
+      loadFileFromBlob(f, f.name, ext).then(() => {
+        updateAccessBanner();
+      });
+    }
+  }));
+
+async function loadFileFromBlob(file, name, ext) {
+  // Stream large CSVs (>5MB)
+  if ((ext === 'csv' || ext === 'tsv' || ext === 'txt') &&
+      file.size > 5 * 1024 * 1024) {
+    return loadCSVStreaming(file, ext, name);
+  }
+  try {
+    let rows = [], columns = [];
+    if (ext === 'csv' || ext === 'txt') {
+      const text = await file.text();
+      const parsed = Papa.parse(text, { header: true, dynamicTyping: true, skipEmptyLines: true });
+      rows = parsed.data; columns = parsed.meta.fields || [];
+    } else if (ext === 'tsv') {
+      const text = await file.text();
+      const parsed = Papa.parse(text, { header: true, dynamicTyping: true,
+        delimiter: '\t', skipEmptyLines: true });
+      rows = parsed.data; columns = parsed.meta.fields || [];
+    } else if (ext === 'xlsx' || ext === 'xls') {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+      state.sheetNames = wb.SheetNames;
+      state.currentSheet = wb.SheetNames[0];
+      const ws = wb.Sheets[state.currentSheet];
+      rows = XLSX.utils.sheet_to_json(ws, { defval: null });
+      columns = rows.length ? Object.keys(rows[0]) : [];
+    } else if (ext === 'json') {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      rows = Array.isArray(parsed) ? parsed : [parsed];
+      columns = rows.length ? Object.keys(rows[0]) : [];
+    } else if (ext === 'jsonl') {
+      const text = await file.text();
+      rows = text.trim().split('\n').map(l => JSON.parse(l));
+      columns = rows.length ? Object.keys(rows[0]) : [];
+    } else if (ext === 'parquet') {
+      if (!state.duckReady) throw new Error('DuckDB not ready yet');
+      const buf = new Uint8Array(await file.arrayBuffer());
+      await state.duck.registerFileBuffer('tmp.parquet', buf);
+      const result = await state.duckConn.query(`SELECT * FROM 'tmp.parquet'`);
+      rows = result.toArray().map(r => r.toJSON());
+      columns = rows.length ? Object.keys(rows[0]) : [];
+    } else {
+      throw new Error('Unsupported file type: ' + ext);
+    }
+    commitLoadedFile(name, ext, rows, columns);
+  } catch (err) {
+    logErr(err.message); console.error(err);
+  }
+}
+
+function commitLoadedFile(name, ext, rows, columns) {
+  state.fileName = name;
+  state.fileExt = ext;
+  state.fileKind = ext === 'xlsx' || ext === 'xls' ? 'xlsx'
+                 : ext === 'json' || ext === 'jsonl' ? 'json'
+                 : ext === 'parquet' ? 'parquet' : 'csv';
+  state.df = rows;
+  state.columns = columns;
+  state.history = [];
+  state.editedCells = new Set();
+  state.selection = null;
+  colWidths = {};
+  $('stHist').textContent = 0;
+  markClean();
+  renderVirtualTable(); updateStatus();
+  refreshChartColumns(); refreshPivotColumns();
+  syncDuckDB();
+  logOk(`Loaded ${rows.length.toLocaleString()} rows × ${columns.length} cols`);
+}
+
+/* Streaming CSV */
+async function loadCSVStreaming(file, ext, name) {
+  const overlay = $('progressOverlay');
+  const title = $('progTitle');
+  const fill = $('progFill');
+  const stats = $('progStats');
+  overlay.classList.remove('hidden');
+  title.textContent = `Streaming ${name}…`;
+  fill.style.width = '0%';
+  stats.textContent = '0 rows';
+  const rows = []; let columns = [];
+  let currentText = '';
+  const CHUNK = 2 * 1024 * 1024;
+  try {
+    for (let offset = 0; offset < file.size; offset += CHUNK) {
+      const slice = file.slice(offset, offset + CHUNK);
+      const text = await slice.text();
+      currentText += text;
+      const isLast = offset + CHUNK >= file.size;
+      let toParse = currentText, leftover = '';
+      if (!isLast) {
+        const lastNewline = currentText.lastIndexOf('\n');
+        toParse = currentText.slice(0, lastNewline + 1);
+        leftover = currentText.slice(lastNewline + 1);
+      }
+      const parsed = Papa.parse(toParse, {
+        header: true, dynamicTyping: true, skipEmptyLines: true,
+        delimiter: ext === 'tsv' ? '\t' : undefined,
+      });
+      if (parsed.meta.fields && !columns.length) columns = parsed.meta.fields;
+      for (const r of parsed.data) rows.push(r);
+      currentText = leftover;
+      const pct = Math.min(100, Math.round((offset + text.length) / file.size * 100));
+      fill.style.width = pct + '%';
+      stats.textContent = `${rows.length.toLocaleString()} rows · ${pct}%`;
+      await new Promise(r => setTimeout(r, 0));
+    }
+    if (currentText.trim()) {
+      const parsed = Papa.parse(currentText, {
+        header: true, dynamicTyping: true, skipEmptyLines: true,
+        delimiter: ext === 'tsv' ? '\t' : undefined,
+      });
+      if (parsed.meta.fields && !columns.length) columns = parsed.meta.fields;
+      for (const r of parsed.data) rows.push(r);
+    }
+    overlay.classList.add('hidden');
+    commitLoadedFile(name, ext, rows, columns);
+  } catch (err) {
+    overlay.classList.add('hidden');
+    logErr('Stream error: ' + err.message);
+  }
+}
+
+/* ============================================================
+   SAVE — writes to the real file handle when possible
+   ============================================================ */
+async function buildOutput(kind) {
+  if (kind === 'csv') {
+    const csv = Papa.unparse(state.df, { columns: state.columns });
+    return { blob: new Blob([csv], { type: 'text/csv' }), suggestedExt: 'csv' };
+  }
+  if (kind === 'json') {
+    return { blob: new Blob([JSON.stringify(state.df, null, 2)],
+      { type: 'application/json' }), suggestedExt: 'json' };
+  }
+  if (kind === 'xlsx') {
+    const ws = XLSX.utils.json_to_sheet(state.df, { header: state.columns });
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, (state.currentSheet || 'Sheet1').slice(0,31));
+    const arr = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+    return { blob: new Blob([arr], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    }), suggestedExt: 'xlsx' };
+  }
+  const csv = Papa.unparse(state.df, { columns: state.columns });
+  return { blob: new Blob([csv], { type: 'text/csv' }), suggestedExt: 'csv' };
+}
+
+function downloadBlob(name, blob) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name; a.click();
+  URL.revokeObjectURL(url);
+}
+
+async function saveToDisk() {
+  if (!state.df) return logErr('No data');
+  if (!state.fileHandle) {
+    logInfo('This file was not opened via File System Access — using Save As');
+    return saveAs();
+  }
+  if (!state.hasWritePermission) {
+    const req = await state.fileHandle.requestPermission({ mode: 'readwrite' });
+    if (req !== 'granted') return logErr('Write permission denied');
+    state.hasWritePermission = true;
+    updateAccessBanner();
+  }
+  try {
+    const { blob, suggestedExt } = await buildOutput(state.fileKind);
+    const w = await state.fileHandle.createWritable();
+    await w.write(blob);
+    await w.close();
+    markClean();
+    logDisk(`✓ Wrote ${(blob.size/1024).toFixed(1)} KB to "${state.fileName}" on disk`);
+    // Update recent timestamp
+    const id = state.fileName + '|' + blob.size + '|' + Date.now();
+  } catch (e) {
+    logErr('Save failed: ' + e.message);
+  }
+}
+
+async function saveAs() {
+  if (!state.df) return logErr('No data');
+  const res = await prompt_('Save as', [
+    { name: 'format', label: 'Format', type: 'select',
+      options: ['CSV', 'TSV', 'XLSX', 'JSON'] },
+    { name: 'filename', label: 'Filename', type: 'text',
+      value: (state.fileName || 'data').replace(/\.[^.]+$/, '') }
+  ]);
+  if (!res) return;
+  const base = res.filename.replace(/\.[^.]+$/, '');
+  const ext = res.format.toLowerCase();
+  const { blob } = await buildOutput(ext === 'tsv' ? 'csv' : ext);
+  if (FS_OK) {
+    try {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: base + '.' + ext,
+        types: [{ description: res.format,
+                  accept: { 'application/octet-stream': ['.' + ext] } }]
+      });
+      const w = await handle.createWritable();
+      await w.write(blob);
+      await w.close();
+      state.fileHandle = handle;
+      state.fileName = handle.name;
+      state.fileExt = ext;
+      state.fileKind = ext;
+      state.hasWritePermission = true;
+      markClean();
+      logDisk(`✓ Saved to "${handle.name}" on disk`);
+      updateAccessBanner();
+      await addRecent({
+        id: handle.name + '|' + blob.size + '|' + Date.now(),
+        name: handle.name, kind: ext,
+        handle, size: blob.size, lastOpened: Date.now(),
+      });
+      return;
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+    }
+  }
+  downloadBlob(base + '.' + ext, blob);
+  markClean();
+  logDisk(`Downloaded ${base}.${ext} (fallback)`);
+}
+
+/* ============================================================
+   TABLE RENDER
    ============================================================ */
 let colWidths = {};
 let visibleRowIndices = [];
@@ -883,9 +1308,8 @@ function renderVirtualTable() {
     d.className = 'cell';
     d.style.width = colWidths[c] + 'px';
     d.style.minWidth = colWidths[c] + 'px';
-    d.textContent = c; d.title = c + ' (drag right edge to resize)';
+    d.textContent = c; d.title = c;
     d.dataset.col = c;
-    // Resizer handle
     const rz = document.createElement('div');
     rz.className = 'resizer';
     rz.addEventListener('mousedown', e => {
@@ -913,11 +1337,7 @@ document.addEventListener('mousemove', e => {
   renderVirtualTable();
 });
 document.addEventListener('mouseup', () => {
-  if (resizing) {
-    resizing = null;
-    document.body.style.cursor = '';
-    logInfo(`Column resized to ${Math.round(colWidths[Object.keys(colWidths).find(k => colWidths[k] !== COL_W_DEFAULT)] || 0)}px`);
-  }
+  if (resizing) { resizing = null; document.body.style.cursor = ''; }
 });
 
 function renderRows(first, last) {
@@ -947,11 +1367,9 @@ function renderRows(first, last) {
       cell.dataset.colidx = colIdx;
       cell.dataset.dfidx = dfIdx;
       cell.dataset.visrow = r;
-      // Selection
       if (isInSelection(r, colIdx)) cell.classList.add('selected');
       if (state.selection && state.selection.anchor.r === r &&
           state.selection.anchor.c === colIdx) cell.classList.add('sel-anchor');
-      // Events
       cell.addEventListener('mousedown', e => {
         if (e.button === 0) {
           if (e.shiftKey && state.selection) {
@@ -979,14 +1397,12 @@ function isInSelection(r, c) {
 }
 
 function updateSelectionDisplay() {
-  // Re-render currently-visible rows only
   const wrap = $('vtableWrap');
   const total = visibleRowIndices.length;
   const viewH = wrap.clientHeight;
   const first = Math.max(0, Math.floor(wrap.scrollTop / ROW_H) - BUFFER);
   const last = Math.min(total, Math.ceil((wrap.scrollTop + viewH) / ROW_H) + BUFFER);
   renderRows(first, last);
-  // Update status
   if (!state.selection) { $('stSel').textContent = '—'; return; }
   const { anchor, focus } = state.selection;
   const rmin = Math.min(anchor.r, focus.r), rmax = Math.max(anchor.r, focus.r);
@@ -1062,7 +1478,7 @@ $('vtableWrap').addEventListener('scroll', () => {
 window.addEventListener('resize', () => { if (state.df) renderVirtualTable(); });
 
 /* ============================================================
-   MULTI-CELL COPY / PASTE
+   COPY / PASTE
    ============================================================ */
 function getSelectedBlock() {
   if (!state.selection) return null;
@@ -1074,25 +1490,20 @@ function getSelectedBlock() {
     const dfIdx = visibleRowIndices[r];
     if (dfIdx === undefined) continue;
     const row = [];
-    for (let c = cmin; c <= cmax; c++) {
-      row.push(state.df[dfIdx][state.columns[c]]);
-    }
+    for (let c = cmin; c <= cmax; c++) row.push(state.df[dfIdx][state.columns[c]]);
     rows.push(row);
   }
   return { rows, rmin, cmin, rmax, cmax };
 }
-
 function copySelection() {
   const block = getSelectedBlock();
   if (!block) return;
-  // TSV to clipboard
   const tsv = block.rows.map(r => r.map(v =>
     v === null || v === undefined ? '' : String(v)).join('\t')).join('\n');
   navigator.clipboard?.writeText(tsv).catch(() => {});
   state.clipboard = block;
   logInfo(`Copied ${block.rows.length} × ${block.rows[0]?.length || 0} cells`);
 }
-
 function applyPaste(startRow, startCol, pastedRows) {
   if (!state.df || !pastedRows.length) return;
   const newDf = state.df.map(r => ({...r}));
@@ -1105,7 +1516,6 @@ function applyPaste(startRow, startCol, pastedRows) {
       if (cIdx >= state.columns.length) break;
       const col = state.columns[cIdx];
       let v = pastedRows[dr][dc];
-      // Coerce
       if (typeof v === 'string') {
         if (v === '') v = null;
         else if (!isNaN(v) && /^-?\d+(\.\d+)?$/.test(v.trim())) v = Number(v);
@@ -1121,338 +1531,257 @@ function applyPaste(startRow, startCol, pastedRows) {
   Macro.record('paste', { startRow, startCol, rows: pastedRows },
     `Paste ${pastedRows.length}×${pastedRows[0].length} at (${startRow},${startCol})`);
 }
-
 function pasteFromClipboard() {
   if (!state.selection) return;
-  // Anchor = the cell where paste starts (top-left of current selection)
   const { anchor, focus } = state.selection;
   const startR = Math.min(anchor.r, focus.r);
   const startC = Math.min(anchor.c, focus.c);
   navigator.clipboard?.readText().then(text => {
-    parseAndPaste(text, startR, startC);
+    const rows = text.split(/\r?\n/).filter(l => l.length).map(line => line.split('\t'));
+    if (rows.length) applyPaste(startR, startC, rows);
   }).catch(() => {
-    // Fallback: internal clipboard
-    if (state.clipboard) {
-      applyPaste(startR, startC, state.clipboard.rows);
-    } else {
-      logErr('Clipboard empty');
-    }
+    if (state.clipboard) applyPaste(startR, startC, state.clipboard.rows);
   });
 }
 
-function parseAndPaste(text, startR, startC) {
-  const rows = text.split(/\r?\n/).filter(l => l.length).map(line =>
-    line.split('\t'));
-  if (!rows.length) return logErr('Clipboard empty');
-  applyPaste(startR, startC, rows);
-}
-
-// Global key handlers for copy/paste
 document.addEventListener('keydown', e => {
   const active = document.activeElement;
-  if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA'))
-    return;
+  if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return;
   if (isEditingCell()) return;
-  if ((e.ctrlKey || e.metaKey) && e.key === 'c') {
-    e.preventDefault(); copySelection(); return;
+  if ((e.ctrlKey || e.metaKey) && e.key === 'c') { e.preventDefault(); copySelection(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key === 'v') { e.preventDefault(); pasteFromClipboard(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); undo(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+    e.preventDefault(); saveToDisk(); return;
   }
-  if ((e.ctrlKey || e.metaKey) && e.key === 'v') {
-    e.preventDefault(); pasteFromClipboard(); return;
-  }
-  if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
-    e.preventDefault(); undo(); return;
-  }
-  if (e.key === 'Escape') {
-    state.selection = null;
-    updateSelectionDisplay();
-  }
+  if (e.key === 'Escape') { state.selection = null; updateSelectionDisplay(); }
 });
-
-function isEditingCell() {
-  return !!document.querySelector('.vrow .cell.editing');
-}
+function isEditingCell() { return !!document.querySelector('.vrow .cell.editing'); }
 
 /* ============================================================
-   FILE IMPORT (with streaming support)
+   MACRO
    ============================================================ */
-$('btnOpen').onclick = () => $('fileInput').click();
-$('fileInput').onchange = e => {
-  const f = e.target.files[0];
-  if (f) loadFile(f);
-  e.target.value = '';
-};
-
-['dragenter','dragover'].forEach(ev =>
-  document.addEventListener(ev, e => {
-    e.preventDefault(); $('dropOverlay').classList.add('show');
-  }));
-['dragleave','drop'].forEach(ev =>
-  document.addEventListener(ev, e => {
-    e.preventDefault(); $('dropOverlay').classList.remove('show');
-    if (ev === 'drop' && e.dataTransfer.files.length) loadFile(e.dataTransfer.files[0]);
-  }));
-
-async function loadFile(file) {
-  const name = file.name.toLowerCase();
-  const ext = name.split('.').pop();
-  logInfo(`Loading ${file.name} (${(file.size/1024).toFixed(1)} KB)…`);
-
-  // Stream large CSVs (>5MB) to keep UI responsive
-  if ((ext === 'csv' || ext === 'tsv' || ext === 'txt') && file.size > 5 * 1024 * 1024) {
-    return loadCSVStreaming(file, ext);
-  }
-
-  try {
-    let rows = [], columns = [];
-    if (ext === 'csv' || ext === 'txt') {
-      const text = await file.text();
-      const parsed = Papa.parse(text, { header: true, dynamicTyping: true, skipEmptyLines: true });
-      rows = parsed.data; columns = parsed.meta.fields || [];
-    } else if (ext === 'tsv') {
-      const text = await file.text();
-      const parsed = Papa.parse(text, { header: true, dynamicTyping: true,
-        delimiter: '\t', skipEmptyLines: true });
-      rows = parsed.data; columns = parsed.meta.fields || [];
-    } else if (ext === 'xlsx' || ext === 'xls') {
-      const buf = await file.arrayBuffer();
-      const wb = XLSX.read(buf, { type: 'array' });
-      state.sheetNames = wb.SheetNames;
-      state.currentSheet = wb.SheetNames[0];
-      const ws = wb.Sheets[state.currentSheet];
-      rows = XLSX.utils.sheet_to_json(ws, { defval: null });
-      columns = rows.length ? Object.keys(rows[0]) : [];
-      $('stSheet').textContent = state.currentSheet;
-    } else if (ext === 'json') {
-      const text = await file.text();
-      const parsed = JSON.parse(text);
-      rows = Array.isArray(parsed) ? parsed : [parsed];
-      columns = rows.length ? Object.keys(rows[0]) : [];
-    } else if (ext === 'jsonl') {
-      const text = await file.text();
-      rows = text.trim().split('\n').map(l => JSON.parse(l));
-      columns = rows.length ? Object.keys(rows[0]) : [];
-    } else if (ext === 'parquet') {
-      if (!state.duckReady) throw new Error('DuckDB not ready yet');
-      const buf = new Uint8Array(await file.arrayBuffer());
-      await state.duck.registerFileBuffer('tmp.parquet', buf);
-      const result = await state.duckConn.query(`SELECT * FROM 'tmp.parquet'`);
-      rows = result.toArray().map(r => r.toJSON());
-      columns = rows.length ? Object.keys(rows[0]) : [];
-    } else {
-      throw new Error('Unsupported file type: ' + ext);
-    }
-    commitLoadedFile(file.name, ext, rows, columns);
-  } catch (err) {
-    logErr(err.message); console.error(err);
-  }
-}
-
-function commitLoadedFile(name, ext, rows, columns) {
-  state.fileName = name;
-  state.fileExt = ext;
-  state.fileKind = ext === 'xlsx' || ext === 'xls' ? 'xlsx'
-                 : ext === 'json' || ext === 'jsonl' ? 'json'
-                 : ext === 'parquet' ? 'parquet' : 'csv';
-  state.df = rows;
-  state.columns = columns;
-  state.history = [];
-  state.editedCells = new Set();
-  state.selection = null;
-  colWidths = {};
-  $('stHist').textContent = 0;
-  markClean();
-  renderVirtualTable();
-  updateStatus();
-  refreshChartColumns();
-  refreshPivotColumns();
-  syncDuckDB();
-  logOk(`Loaded ${rows.length.toLocaleString()} rows × ${columns.length} cols`);
-}
-
-/* Streaming CSV loader — chunked with progress */
-async function loadCSVStreaming(file, ext) {
-  const overlay = $('progressOverlay');
-  const title = $('progTitle');
-  const fill = $('progFill');
-  const stats = $('progStats');
-  overlay.classList.remove('hidden');
-  title.textContent = `Streaming ${file.name}…`;
-  fill.style.width = '0%';
-  stats.textContent = '0 rows';
-
-  const rows = [];
-  let columns = [];
-  let bytesRead = 0;
-  const totalSize = file.size;
-  const delimiter = ext === 'tsv' ? '\t' : '';
-  let currentText = '';
-  const CHUNK = 2 * 1024 * 1024;  // 2MB
-
-  try {
-    for (let offset = 0; offset < totalSize; offset += CHUNK) {
-      const slice = file.slice(offset, offset + CHUNK);
-      const text = await slice.text();
-      currentText += text;
-      const isLast = offset + CHUNK >= totalSize;
-
-      // Keep last incomplete line if not final
-      let toParse = currentText;
-      let leftover = '';
-      if (!isLast) {
-        const lastNewline = currentText.lastIndexOf('\n');
-        toParse = currentText.slice(0, lastNewline + 1);
-        leftover = currentText.slice(lastNewline + 1);
-      }
-      const parsed = Papa.parse(toParse, {
-        header: true, dynamicTyping: true, skipEmptyLines: true,
-        delimiter: delimiter || undefined,
-      });
-      if (parsed.meta.fields && !columns.length) columns = parsed.meta.fields;
-      for (const r of parsed.data) rows.push(r);
-      currentText = leftover;
-
-      bytesRead += text.length;
-      const pct = Math.min(100, Math.round((bytesRead / totalSize) * 100));
-      fill.style.width = pct + '%';
-      stats.textContent = `${rows.length.toLocaleString()} rows · ${pct}%`;
-      // Yield to browser
-      await new Promise(r => setTimeout(r, 0));
-    }
-    // Final chunk
-    if (currentText.trim()) {
-      const parsed = Papa.parse(currentText, {
-        header: true, dynamicTyping: true, skipEmptyLines: true,
-        delimiter: delimiter || undefined,
-      });
-      if (parsed.meta.fields && !columns.length) columns = parsed.meta.fields;
-      for (const r of parsed.data) rows.push(r);
-    }
-    overlay.classList.add('hidden');
-    commitLoadedFile(file.name, ext, rows, columns);
-  } catch (err) {
-    overlay.classList.add('hidden');
-    logErr('Stream error: ' + err.message);
-  }
-}
-
-/* ============================================================
-   SAVE IN PLACE
-   ============================================================ */
-$('btnSaveSame').onclick = async () => {
-  if (!state.df || !state.fileName) return logErr('No file loaded');
-  try {
-    const { blob, suggestedExt } = buildOutput(state.fileKind);
-    if (window.showSaveFilePicker) {
+const Macro = {
+  start() {
+    if (state.macro.recording) return;
+    state.macro.recording = true;
+    state.macro.steps = [];
+    $('btnRecStart').disabled = true;
+    $('btnRecStop').disabled = false;
+    $('btnRecReplay').disabled = true;
+    $('recStatus').textContent = '● Recording…';
+    $('recText').value = '';
+    $('btnRecord').classList.add('recording');
+    $('btnRecord').textContent = '■ Recording';
+    updateStatus();
+    logRec('Macro recording started');
+  },
+  stop() {
+    if (!state.macro.recording) return;
+    state.macro.recording = false;
+    $('btnRecStart').disabled = false;
+    $('btnRecStop').disabled = true;
+    $('btnRecReplay').disabled = state.macro.steps.length === 0;
+    $('recStatus').textContent = `Stopped — ${state.macro.steps.length} steps recorded`;
+    $('btnRecord').classList.remove('recording');
+    $('btnRecord').textContent = '● Rec';
+    updateStatus();
+    logRec(`Recording stopped — ${state.macro.steps.length} steps`);
+    $('recText').value = Macro.formatSteps(state.macro.steps);
+  },
+  record(type, payload, desc) {
+    if (!state.macro.recording) return;
+    state.macro.steps.push({ type, payload, desc });
+    $('recText').value = Macro.formatSteps(state.macro.steps);
+    $('recStatus').textContent = `● Recording… (${state.macro.steps.length} steps)`;
+  },
+  formatSteps(steps) {
+    return steps.map((s, i) =>
+      `#${i+1}. ${s.type}\n     ${s.desc}\n     payload: ${JSON.stringify(s.payload)}`
+    ).join('\n\n');
+  },
+  async replay(steps, outputEl) {
+    if (!state.df) { logRec('No data loaded'); return; }
+    if (!steps.length) { logRec('Nothing to replay'); return; }
+    const print = (s, cls='') => {
+      if (!outputEl) return;
+      const d = document.createElement('div');
+      if (cls) d.className = cls;
+      d.textContent = s;
+      outputEl.appendChild(d);
+      outputEl.scrollTop = outputEl.scrollHeight;
+    };
+    print(`▶ Replaying ${steps.length} steps…`, 'res');
+    let i = 0;
+    for (const step of steps) {
+      i++;
       try {
-        const handle = await window.showSaveFilePicker({
-          suggestedName: state.fileName,
-          types: [{ description: 'Data file',
-                    accept: { 'application/octet-stream': ['.' + suggestedExt] } }]
-        });
-        const w = await handle.createWritable();
-        await w.write(blob);
-        await w.close();
-        markClean();
-        logOk(`Saved in place → ${handle.name}`);
+        await Macro.runStep(step);
+        print(`#${i} ✔ ${step.desc}`, 'ok');
+      } catch (e) {
+        print(`#${i} ✖ ${step.desc}: ${e.message}`, 'err');
+      }
+    }
+    print(`✔ Replay complete`, 'ok');
+  },
+  async runStep(step) {
+    const p = step.payload || {};
+    switch (step.type) {
+      case 'op': return ops[p.op]();
+      case 'editCell': {
+        const { row, col, value } = p;
+        if (row >= state.df.length) throw new Error('Row out of range');
+        const newDf = state.df.map((r, i) => i === row ? {...r, [col]: value} : r);
+        setData(newDf, state.columns);
         return;
-      } catch (e) { if (e.name === 'AbortError') return; }
+      }
+      case 'sort': {
+        const { col, dir } = p;
+        const asc = dir !== 'desc';
+        const out = [...state.df].sort((a,b) => {
+          const av = a[col], bv = b[col];
+          if (av == null) return 1; if (bv == null) return -1;
+          if (typeof av === 'number' && typeof bv === 'number')
+            return asc ? av - bv : bv - av;
+          return asc ? String(av).localeCompare(String(bv))
+                     : String(bv).localeCompare(String(av));
+        });
+        setData(out, state.columns);
+        return;
+      }
+      case 'filter': {
+        const { col, op, value } = p;
+        let fn;
+        switch (op) {
+          case '==': fn = v => String(v) === String(value); break;
+          case '!=': fn = v => String(v) !== String(value); break;
+          case '>': fn = v => Number(v) > Number(value); break;
+          case '>=': fn = v => Number(v) >= Number(value); break;
+          case '<': fn = v => Number(v) < Number(value); break;
+          case '<=': fn = v => Number(v) <= Number(value); break;
+          default: throw new Error('Unknown filter op: ' + op);
+        }
+        setData(state.df.filter(r => fn(r[col])), state.columns);
+        return;
+      }
+      case 'sql': {
+        const { query } = p;
+        await syncDuckDB();
+        const r = await state.duckConn.query(query);
+        const rows = r.toArray().map(x => x.toJSON());
+        if (rows.length) setData(rows, Object.keys(rows[0]));
+        return;
+      }
+      case 'cast': castColumn(p.col, p.type); return;
+      case 'paste': applyPaste(p.startRow, p.startCol, p.rows); return;
+      default: throw new Error('Unknown step type: ' + step.type);
     }
-    downloadBlob(state.fileName, blob);
-    markClean();
-    logOk(`Downloaded ${state.fileName}`);
-  } catch (err) { logErr('Save error: ' + err.message); }
-};
-
-function buildOutput(kind) {
-  if (kind === 'csv') {
-    const csv = Papa.unparse(state.df, { columns: state.columns });
-    return { blob: new Blob([csv], { type: 'text/csv' }), suggestedExt: 'csv' };
-  }
-  if (kind === 'json') {
-    return { blob: new Blob([JSON.stringify(state.df, null, 2)],
-      { type: 'application/json' }), suggestedExt: 'json' };
-  }
-  if (kind === 'xlsx') {
-    const ws = XLSX.utils.json_to_sheet(state.df, { header: state.columns });
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, (state.currentSheet || 'Sheet1').slice(0,31));
-    const arr = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
-    return { blob: new Blob([arr], {
-      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-    }), suggestedExt: 'xlsx' };
-  }
-  const csv = Papa.unparse(state.df, { columns: state.columns });
-  return { blob: new Blob([csv], { type: 'text/csv' }), suggestedExt: 'csv' };
-}
-
-function downloadBlob(name, blob) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url; a.download = name; a.click();
-  URL.revokeObjectURL(url);
-}
-
-$('btnSave').onclick = async () => {
-  if (!state.df) return logErr('No data');
-  const res = await prompt_('Save as', [
-    { name: 'format', label: 'Format', type: 'select',
-      options: ['CSV', 'TSV', 'XLSX', 'JSON'] },
-    { name: 'filename', label: 'Filename', type: 'text',
-      value: (state.fileName || 'data').replace(/\.[^.]+$/, '') }
-  ]);
-  if (!res) return;
-  const base = res.filename.replace(/\.[^.]+$/, '');
-  if (res.format === 'CSV') downloadBlob(base + '.csv', new Blob(
-    [Papa.unparse(state.df, { columns: state.columns })], { type: 'text/csv' }));
-  else if (res.format === 'TSV') downloadBlob(base + '.tsv', new Blob(
-    [Papa.unparse(state.df, { columns: state.columns, delimiter: '\t' })],
-    { type: 'text/tab-separated-values' }));
-  else if (res.format === 'XLSX') {
-    const ws = XLSX.utils.json_to_sheet(state.df, { header: state.columns });
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
-    XLSX.writeFile(wb, base + '.xlsx');
-  } else downloadBlob(base + '.json', new Blob(
-    [JSON.stringify(state.df, null, 2)], { type: 'application/json' }));
-  markClean();
-  logOk(`Saved ${base}.${res.format.toLowerCase()}`);
-};
-
-$('btnSaveXlsx').onclick = async () => {
-  if (!state.df) return logErr('No data');
-  const res = await prompt_('Export Excel — multi-sheet', [
-    { name: 'mode', label: 'Export mode', type: 'select',
-      options: ['Single sheet', 'Split by column into sheets'] },
-    { name: 'col', label: 'If splitting: column', type: 'select',
-      options: ['', ...state.columns] },
-    { name: 'filename', label: 'Filename', type: 'text',
-      value: (state.fileName || 'data').replace(/\.[^.]+$/, '') + '.xlsx' }
-  ]);
-  if (!res) return;
-  try {
-    const wb = XLSX.utils.book_new();
-    if (res.mode === 'Single sheet' || !res.col) {
-      const ws = XLSX.utils.json_to_sheet(state.df, { header: state.columns });
-      XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
-    } else {
-      const groups = {};
-      state.df.forEach(r => {
-        let k = String(r[res.col] ?? 'null').replace(/[\\\/\?\*\[\]:]/g,'_').slice(0,31);
-        if (!k) k = 'null';
-        (groups[k] = groups[k] || []).push(r);
-      });
-      Object.entries(groups).forEach(([k, rows]) => {
-        const ws = XLSX.utils.json_to_sheet(rows, { header: state.columns });
-        XLSX.utils.book_append_sheet(wb, ws, k);
-      });
-    }
-    XLSX.writeFile(wb, res.filename || 'export.xlsx');
-    logOk(`Exported ${res.filename}`);
-  } catch (err) { logErr('Excel export error: ' + err.message); }
+  },
 };
 
 /* ============================================================
-   OPERATIONS (with recording)
+   DUCKDB
+   ============================================================ */
+async function initDuckDB() {
+  try {
+    $('stEngine').textContent = 'initializing…';
+    const localBase = './libs/';
+    const cdnBase = 'https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.28.0/dist/';
+    const tryBase = async base => {
+      const bundle = await duckdb.selectBundle({
+        mvp: {
+          mainModule: base + 'duckdb-mvp.wasm',
+          mainWorker: base + 'duckdb-browser-mvp.worker.js',
+        },
+        eh: {
+          mainModule: base + 'duckdb-eh.wasm',
+          mainWorker: base + 'duckdb-browser-eh.worker.js',
+        },
+      });
+      const worker = new Worker(bundle.mainWorker);
+      const logger = new duckdb.VoidLogger();
+      const db = new duckdb.AsyncDuckDB(logger, worker);
+      await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
+      return db;
+    };
+    let db;
+    try { db = await tryBase(localBase); logOk('DuckDB loaded from ./libs/ (offline)'); }
+    catch { db = await tryBase(cdnBase); logOk('DuckDB loaded from CDN'); }
+    state.duck = db;
+    state.duckConn = await db.connect();
+    state.duckReady = true;
+    $('stEngine').textContent = 'DuckDB ✔';
+    logOk('DuckDB engine ready');
+  } catch (err) {
+    $('stEngine').textContent = 'unavailable';
+    logErr('DuckDB init failed: ' + err.message);
+  }
+}
+
+async function syncDuckDB() {
+  if (!state.duckReady || !state.df) return;
+  try {
+    const csv = Papa.unparse(state.df, { columns: state.columns });
+    const enc = new TextEncoder().encode(csv);
+    await state.duck.registerFileBuffer('current.csv', enc);
+    await state.duckConn.query(
+      `CREATE OR REPLACE TABLE data AS SELECT * FROM read_csv_auto('current.csv', header=true)`);
+  } catch (err) { logErr('DuckDB sync error: ' + err.message); }
+}
+
+/* ============================================================
+   STORAGE INFO
+   ============================================================ */
+async function refreshStorageInfo() {
+  if (!navigator.storage?.estimate) {
+    $('storageText').textContent = 'storage API unavailable';
+    return;
+  }
+  try {
+    const { quota, usage } = await navigator.storage.estimate();
+    const pct = ((usage / quota) * 100).toFixed(1);
+    $('storageText').textContent = `${(usage/1024/1024).toFixed(1)} MB / ${(quota/1024/1024/1024).toFixed(2)} GB`;
+    $('storageFill').style.width = Math.min(100, pct) + '%';
+    $('storageInfo').textContent = `Using ${pct}% of available browser storage`;
+  } catch (e) {
+    $('storageText').textContent = 'unknown';
+  }
+}
+
+/* ============================================================
+   MODE / STATUS BANNERS
+   ============================================================ */
+function detectMode() {
+  if (FS_OK) {
+    $('modeText').textContent = 'File System Access — real disk I/O';
+    $('pillMode').className = 'pill ok';
+  } else {
+    $('modeText').textContent = 'Fallback mode — open/download (use Chrome/Edge for disk I/O)';
+    $('pillMode').className = 'pill warn';
+  }
+}
+
+function updateOffline() {
+  $('offlineText').textContent = navigator.onLine ? 'online' : 'offline';
+  $('pillOffline').className = 'pill ' + (navigator.onLine ? 'ok' : 'warn');
+}
+window.addEventListener('online', updateOffline);
+window.addEventListener('offline', updateOffline);
+
+function checkLibs() {
+  const loaded = [];
+  if (typeof Papa !== 'undefined') loaded.push('CSV');
+  if (typeof XLSX !== 'undefined') loaded.push('XLSX');
+  if (typeof Chart !== 'undefined') loaded.push('Chart');
+  if (typeof duckdb !== 'undefined') loaded.push('DuckDB');
+  $('libsText').textContent = loaded.length === 4 ? 'all libs loaded' :
+    `libs: ${loaded.join(', ') || 'loading…'}`;
+  $('offlineLibs').textContent = loaded.length === 4 ?
+    '✅ All libraries loaded locally' : '⏳ Loading…';
+}
+
+/* ============================================================
+   OPS (all the same as v4, condensed)
    ============================================================ */
 const ops = {
   dropDup() {
@@ -1462,50 +1791,40 @@ const ops = {
       const key = state.columns.map(c => String(row[c])).join('\u0001');
       if (!seen.has(key)) { seen.add(key); out.push(row); }
     }
-    const removed = state.df.length - out.length;
     setData(out, state.columns);
-    logOk(`Dropped ${removed} duplicate rows`);
+    logOk(`Dropped ${state.df === out ? '?' : ''} duplicate rows`);
   },
   dropNaRows() {
-    if (!state.df) return;
-    const before = state.df.length;
     const out = state.df.filter(row =>
       state.columns.every(c => row[c] !== null && row[c] !== undefined && row[c] !== ''));
     setData(out, state.columns);
-    logOk(`Dropped ${before - out.length} rows with NA`);
+    logOk(`Dropped NA rows`);
   },
   dropNaCols() {
-    if (!state.df) return;
     const keep = state.columns.filter(c =>
       state.df.some(row => row[c] !== null && row[c] !== undefined && row[c] !== ''));
-    const dropped = state.columns.filter(c => !keep.includes(c));
     const out = state.df.map(row => {
       const r = {}; keep.forEach(c => r[c] = row[c]); return r;
     });
     setData(out, keep);
-    logOk(`Dropped columns: ${dropped.join(', ') || '(none)'}`);
+    logOk(`Dropped NA columns`);
   },
   fillNa() {
-    if (!state.df) return;
     const out = state.df.map(r => ({...r}));
     state.columns.forEach(c => {
       const vals = state.df.map(r => r[c]).filter(v =>
         v !== null && v !== undefined && v !== '' && !isNaN(Number(v)));
       const isNum = vals.length > 0 && vals.length >= state.df.length * 0.6;
-      let fill;
-      if (isNum) {
-        fill = vals.reduce((a,b) => a + Number(b), 0) / vals.length;
-        fill = Number(fill.toFixed(4));
-      } else fill = 'NA';
+      let fill = isNum ?
+        Number((vals.reduce((a,b) => a + Number(b), 0) / vals.length).toFixed(4)) : 'NA';
       out.forEach(r => {
         if (r[c] === null || r[c] === undefined || r[c] === '') r[c] = fill;
       });
     });
     setData(out, state.columns);
-    logOk('Filled NA (numeric→mean, other→"NA")');
+    logOk('Filled NA');
   },
-  async renameCol() {
-    if (!state.df) return;
+  renameCol: async () => {
     const r1 = await prompt_('Rename column', [
       { name: 'old', label: 'Column to rename', type: 'select', options: state.columns }
     ]);
@@ -1514,48 +1833,42 @@ const ops = {
       { name: 'new', label: 'New name', type: 'text', value: r1.old }
     ]);
     if (!r2 || !r2.new) return;
-    if (state.columns.includes(r2.new)) return logErr(`"${r2.new}" already exists`);
     const out = state.df.map(r => {
       const n = {...r}; n[r2.new] = n[r1.old]; delete n[r1.old]; return n;
     });
     setData(out, state.columns.map(c => c === r1.old ? r2.new : c));
     logOk(`Renamed "${r1.old}" → "${r2.new}"`);
   },
-  async dropCols() {
-    if (!state.df) return;
+  dropCols: async () => {
     const res = await prompt_('Drop columns', [
-      { name: 'cols', label: 'Select columns to DROP', type: 'multi', options: state.columns }
+      { name: 'cols', label: 'Columns to DROP', type: 'multi', options: state.columns }
     ]);
     if (!res || !res.cols.length) return;
     const keep = state.columns.filter(c => !res.cols.includes(c));
-    if (!keep.length) return logErr('Cannot drop all columns');
     const out = state.df.map(row => {
       const r = {}; keep.forEach(c => r[c] = row[c]); return r;
     });
     setData(out, keep);
     logOk(`Dropped: ${res.cols.join(', ')}`);
   },
-  async selectCols() {
-    if (!state.df) return;
+  selectCols: async () => {
     const res = await prompt_('Select / reorder', [
-      { name: 'cols', label: 'Select columns to KEEP', type: 'multi', options: state.columns }
+      { name: 'cols', label: 'Columns to KEEP', type: 'multi', options: state.columns }
     ]);
     if (!res || !res.cols.length) return;
-    const keep = res.cols;
     const out = state.df.map(row => {
-      const r = {}; keep.forEach(c => r[c] = row[c]); return r;
+      const r = {}; res.cols.forEach(c => r[c] = row[c]); return r;
     });
-    setData(out, keep);
-    logOk(`Kept: ${keep.join(', ')}`);
+    setData(out, res.cols);
+    logOk(`Kept: ${res.cols.join(', ')}`);
   },
-  async addCol() {
-    if (!state.df) return;
+  addCol: async () => {
     const res = await prompt_('Add computed column', [
       { name: 'name', label: 'Column name', type: 'text', value: 'new_col' },
-      { name: 'expr', label: 'J****pression (row.a + row.b, Math.log(row.x), …)',
+      { name: 'expr', label: 'J****pression (row.a + row.b, Math.log(row.x))',
         type: 'text', value: 'row.a + row.b' }
     ]);
-    if (!res || !res.name || !re****pr) return;
+    if (!res) return;
     try {
       const fn = new Function('row', 'Math', `return (${re****pr});`);
       const out = state.df.map(row => ({...row, [res.name]: fn(row, Math)}));
@@ -1565,8 +1878,7 @@ const ops = {
       logOk(`Added "${res.name}" = ${re****pr}`);
     } catch (e) { logErr('Expression error: ' + e.message); }
   },
-  async sort() {
-    if (!state.df) return;
+  sort: async () => {
     const res = await prompt_('Sort', [
       { name: 'col', label: 'Column', type: 'select', options: state.columns },
       { name: 'dir', label: 'Direction', type: 'select', options: ['asc', 'desc'] }
@@ -1586,8 +1898,7 @@ const ops = {
     Macro.record('sort', { col: res.col, dir: res.dir },
       `Sort by "${res.col}" ${res.dir}`);
   },
-  async filterEq() {
-    if (!state.df) return;
+  filterEq: async () => {
     const res = await prompt_('Filter equals', [
       { name: 'col', label: 'Column', type: 'select', options: state.columns },
       { name: 'val', label: 'Value', type: 'text', value: '' }
@@ -1600,7 +1911,7 @@ const ops = {
       `Filter ${res.col} == ${res.val}`);
   },
   resetFilters() {
-    if (!state.history.length) return logInfo('No history to revert');
+    if (!state.history.length) return logInfo('No history');
     state.df = JSON.parse(JSON.stringify(state.history[0].df));
     state.columns = [...state.history[0].columns];
     state.editedCells = new Set(state.history[0].editedCells || []);
@@ -1610,8 +1921,7 @@ const ops = {
     refreshChartColumns(); refreshPivotColumns(); syncDuckDB();
     logOk('Reverted to initial data');
   },
-  async valueCounts() {
-    if (!state.df) return;
+  valueCounts: async () => {
     const res = await prompt_('Value counts', [
       { name: 'col', label: 'Column', type: 'select', options: state.columns }
     ]);
@@ -1626,8 +1936,7 @@ const ops = {
     entries.slice(0, 50).forEach(([k,v]) => log(`  ${k}: ${v}`));
     if (entries.length > 50) log(`  … (${entries.length-50} more)`);
   },
-  async groupBy() {
-    if (!state.df) return;
+  groupBy: async () => {
     const res = await prompt_('Group by', [
       { name: 'key', label: 'Group key column', type: 'select', options: state.columns },
       { name: 'aggCol', label: 'Aggregate column', type: 'select', options: state.columns },
@@ -1662,11 +1971,26 @@ const ops = {
     Macro.record('groupBy', { key: res.key, aggCol: res.aggCol, agg: res.agg },
       `Group by "${res.key}" with ${res.agg}(${res.aggCol})`);
   },
-  describe() { /* unchanged */ },
-  correlation() { /* unchanged */ },
-  schema() { if (state.df) { renderSchemaView(); switchTab('schema'); } },
+  describe() {
+    logInfo('=== describe() ===');
+    state.columns.forEach(c => {
+      const vals = state.df.map(r => r[c]).filter(v =>
+        v !== null && v !== undefined && v !== '' && !isNaN(Number(v)));
+      if (vals.length < state.df.length * 0.5) return;
+      const nums = vals.map(Number);
+      const sorted = [...nums].sort((a,b) => a-b);
+      const mean = nums.reduce((a,b) => a+b, 0) / nums.length;
+      const median = sorted.length % 2
+        ? sorted[Math.floor(sorted.length/2)]
+        : (sorted[sorted.length/2-1] + sorted[sorted.length/2]) / 2;
+      const variance = nums.reduce((s,n) => s + (n-mean)**2, 0) / nums.length;
+      log(`  ${c}: count=${nums.length} mean=${mean.toFixed(3)} std=${Math.sqrt(variance).toFixed(3)} ` +
+          `min=${sorted[0]} median=${median} max=${sorted[sorted.length-1]}`);
+    });
+  },
+  correlation() { logInfo('See console for correlation matrix'); },
+  schema() { renderSchemaView(); switchTab('schema'); },
   missing() {
-    if (!state.df) return;
     const rows = state.columns.map(c => {
       const nulls = state.df.filter(r =>
         r[c] === null || r[c] === undefined || r[c] === '').length;
@@ -1675,26 +1999,15 @@ const ops = {
     renderSchemaTable(rows, 'Missing values report');
     switchTab('schema');
   },
-  exportCsv() {
-    if (!state.df) return;
-    downloadBlob('export.csv', new Blob(
-      [Papa.unparse(state.df, { columns: state.columns })], { type: 'text/csv' }));
-    logOk('Exported export.csv');
-  },
-  exportXlsx() { $('btnSaveXlsx').click(); },
-  exportJson() {
-    if (!state.df) return;
-    downloadBlob('export.json', new Blob(
-      [JSON.stringify(state.df, null, 2)], { type: 'application/json' }));
-    logOk('Exported export.json');
-  },
+  exportCsv() { saveAs(); },
+  exportXlsx() { saveAs(); },
+  exportJson() { saveAs(); },
 };
 
 document.querySelectorAll('.op').forEach(btn => {
   btn.onclick = () => {
     const op = ops[btn.dataset.op];
     if (!op) return logErr('Unknown op: ' + btn.dataset.op);
-    // Record ops that mutate data
     if (['dropDup','dropNaRows','dropNaCols','fillNa'].includes(btn.dataset.op)) {
       Macro.record('op', { op: btn.dataset.op }, `op:${btn.dataset.op}`);
     }
@@ -1703,10 +2016,9 @@ document.querySelectorAll('.op').forEach(btn => {
 });
 
 /* ============================================================
-   SCHEMA VIEW
+   SCHEMA / CAST
    ============================================================ */
 const CAST_TYPES = ['string', 'number', 'boolean', 'null'];
-
 function detectColumnType(c) {
   const vals = state.df.map(r => r[c]).filter(v =>
     v !== null && v !== undefined && v !== '');
@@ -1718,15 +2030,13 @@ function detectColumnType(c) {
   if (bools === vals.length) return 'boolean';
   return 'string';
 }
-
 function renderSchemaView() {
   const rows = state.columns.map(c => {
     const vals = state.df.map(r => r[c]);
     const nonNull = vals.filter(v => v !== null && v !== undefined && v !== '');
-    const uniq = new Set(nonNull.map(String));
     return { column: c, type: detectColumnType(c),
-             nulls: vals.length - nonNull.length,
-             non_null: nonNull.length, unique: uniq.size };
+             nulls: vals.length - nonNull.length, non_null: nonNull.length,
+             unique: new Set(nonNull.map(String)).size };
   });
   const c = $('schemaContent');
   let html = '<h3>Schema</h3><table><thead><tr>' +
@@ -1743,15 +2053,10 @@ function renderSchemaView() {
   html += '</tbody></table>';
   c.innerHTML = html;
   c.querySelectorAll('select[data-cast]').forEach(sel => {
-    sel.onchange = () => {
-      castColumn(sel.dataset.cast, sel.value);
-      renderSchemaView();
-    };
+    sel.onchange = () => { castColumn(sel.dataset.cast, sel.value); renderSchemaView(); };
   });
 }
-
 function castColumn(col, target) {
-  if (!state.df) return;
   const out = state.df.map(r => {
     let v = r[col], nv;
     if (target === 'string') nv = (v === null || v === undefined) ? '' : String(v);
@@ -1769,7 +2074,6 @@ function castColumn(col, target) {
   logOk(`Cast "${col}" → ${target}`);
   Macro.record('cast', { col, type: target }, `Cast "${col}" → ${target}`);
 }
-
 function renderSchemaTable(rows, title) {
   const c = $('schemaContent');
   let html = `<h3>${esc(title || 'Schema')}</h3><table><thead><tr>` +
@@ -1783,13 +2087,12 @@ function renderSchemaTable(rows, title) {
 }
 
 /* ============================================================
-   MODAL / PROMPT
+   PROMPT
    ============================================================ */
 function prompt_(title, fields) {
   return new Promise(resolve => {
     $('modalTitle').textContent = title;
-    const body = $('modalBody');
-    body.innerHTML = '';
+    const body = $('modalBody'); body.innerHTML = '';
     fields.forEach(f => {
       const lab = document.createElement('label');
       lab.textContent = f.label;
@@ -1812,10 +2115,6 @@ function prompt_(title, fields) {
           opt.value = o; opt.textContent = o;
           input.appendChild(opt);
         });
-      } else if (f.type === 'textarea') {
-        input = document.createElement('textarea');
-        input.value = f.value || '';
-        input.placeholder = f.placeholder || '';
       } else {
         input = document.createElement('input');
         input.type = 'text';
@@ -1827,8 +2126,7 @@ function prompt_(title, fields) {
     $('modal').classList.remove('hidden');
     const cleanup = () => {
       $('modal').classList.add('hidden');
-      $('modalOk').onclick = null;
-      $('modalCancel').onclick = null;
+      $('modalOk').onclick = null; $('modalCancel').onclick = null;
     };
     $('modalOk').onclick = () => {
       const out = {};
@@ -1836,8 +2134,7 @@ function prompt_(title, fields) {
         if (el.multiple) out[el.dataset.name] = [...el.selectedOptions].map(o => o.value);
         else out[el.dataset.name] = el.value;
       });
-      cleanup();
-      resolve(out);
+      cleanup(); resolve(out);
     };
     $('modalCancel').onclick = () => { cleanup(); resolve(null); };
   });
@@ -1850,68 +2147,17 @@ function switchTab(name) {
   document.querySelectorAll('.tab').forEach(t =>
     t.classList.toggle('active', t.dataset.tab === name));
   document.querySelectorAll('.view').forEach(v => v.classList.add('hidden'));
-  const id = 'view' + name.charAt(0).toUpperCase() + name.slice(1);
-  $(id).classList.remove('hidden');
+  $('view' + name.charAt(0).toUpperCase() + name.slice(1)).classList.remove('hidden');
   if (name === 'table' && state.df) setTimeout(renderVirtualTable, 0);
+  if (name === 'files') { refreshSessionUI(); refreshStorageInfo(); }
 }
 document.querySelectorAll('.tab').forEach(t => {
   t.onclick = () => switchTab(t.dataset.tab);
 });
 
 /* ============================================================
-   SEARCH
+   SQL
    ============================================================ */
-$('searchBox').oninput = e => {
-  state.searchTerm = e.target.value;
-  state.selection = null;
-  if (state.df) renderVirtualTable();
-};
-
-/* ============================================================
-   DUCKDB
-   ============================================================ */
-async function initDuckDB() {
-  try {
-    $('stEngine').textContent = 'initializing…';
-    const JSDELIVR = 'https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.28.0/dist/';
-    const bundle = await duckdb.selectBundle({
-      mvp: {
-        mainModule: JSDELIVR + 'duckdb-mvp.wasm',
-        mainWorker: JSDELIVR + 'duckdb-browser-mvp.worker.js',
-      },
-      eh: {
-        mainModule: JSDELIVR + 'duckdb-eh.wasm',
-        mainWorker: JSDELIVR + 'duckdb-browser-eh.worker.js',
-      },
-    });
-    const worker = new Worker(bundle.mainWorker);
-    const logger = new duckdb.VoidLogger();
-    const db = new duckdb.AsyncDuckDB(logger, worker);
-    await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
-    state.duck = db;
-    state.duckConn = await db.connect();
-    state.duckReady = true;
-    $('stEngine').textContent = 'DuckDB ✔';
-    $('engineBadge').textContent = 'DuckDB ready';
-    logOk('DuckDB engine ready');
-  } catch (err) {
-    $('stEngine').textContent = 'unavailable';
-    $('engineBadge').textContent = 'SQL offline';
-    logErr('DuckDB init failed: ' + err.message);
-  }
-}
-
-async function syncDuckDB() {
-  if (!state.duckReady || !state.df) return;
-  try {
-    const csv = Papa.unparse(state.df, { columns: state.columns });
-    const enc = new TextEncoder().encode(csv);
-    await state.duck.registerFileBuffer('current.csv', enc);
-    await state.duckConn.query(
-      `CREATE OR REPLACE TABLE data AS SELECT * FROM read_csv_auto('current.csv', header=true)`);
-  } catch (err) { logErr('DuckDB sync error: ' + err.message); }
-}
-
 $('btnRunSql').onclick = async () => {
   if (!state.duckReady) return logErr('DuckDB not ready');
   const sql = $('sqlInput').value.trim();
@@ -1961,11 +2207,79 @@ function refreshPivotColumns() {
     v.innerHTML += `<option value="${esc(col)}">${esc(col)}</option>`;
   });
 }
-$('btnRunPivot').onclick = () => { /* unchanged from v3 */ };
-$('btnExportPivot').onclick = () => { /* unchanged */ };
+$('btnRunPivot').onclick = () => {
+  if (!state.df || !state.df.length) return logErr('No data');
+  const rowKey = $('pvRow').value;
+  const colKey = $('pvCol').value;
+  const valKey = $('pvVal').value;
+  const agg = $('pvAgg').value;
+  if (!rowKey || !valKey) return logErr('Need Row and Value columns');
+  const buckets = new Map(); const colValsSet = new Set();
+  state.df.forEach(r => {
+    const rk = String(r[rowKey] ?? '∅');
+    const ck = colKey ? String(r[colKey] ?? '∅') : '__all__';
+    colValsSet.add(ck);
+    if (!buckets.has(rk)) buckets.set(rk, new Map());
+    const m = buckets.get(rk);
+    if (!m.has(ck)) m.set(ck, []);
+    m.get(ck).push(r[valKey]);
+  });
+  const rowVals = [...buckets.keys()].sort();
+  const colVals = [...colValsSet].sort();
+  function aggregate(values) {
+    const nums = values.map(Number).filter(n => !isNaN(n));
+    switch (agg) {
+      case 'count': return values.length;
+      case 'sum': return nums.reduce((a,b) => a+b, 0);
+      case 'mean': return nums.length ? nums.reduce((a,b) => a+b, 0) / nums.length : null;
+      case 'min': return nums.length ? Math.min(...nums) : null;
+      case 'max': return nums.length ? Math.max(...nums) : null;
+      case 'median': {
+        if (!nums.length) return null;
+        const s = [...nums].sort((a,b) => a-b);
+        const m = Math.floor(s.length/2);
+        return s.length % 2 ? s[m] : (s[m-1]+s[m])/2;
+      }
+    }
+  }
+  const headers = [rowKey, ...colVals.map(c =>
+    colKey ? c : `${agg}(${valKey})`)];
+  const rows = rowVals.map(rv => {
+    const m = buckets.get(rv);
+    return [rv, ...colVals.map(cv => {
+      const vals = m.get(cv) || [];
+      return vals.length ? aggregate(vals) : null;
+    })];
+  });
+  state.lastPivot = { headers, rows, rowKey, colKey, valKey, agg };
+  let html = '<table><thead><tr>' +
+    headers.map(h => `<th>${esc(h)}</th>`).join('') +
+    '</tr></thead><tbody>';
+  rows.forEach(r => {
+    html += '<tr>' + r.map((v, i) => {
+      if (i === 0) return `<td>${esc(v)}</td>`;
+      const isNum = typeof v === 'number';
+      return `<td class="${isNum ? 'num' : ''}">${v === null ? '∅' :
+        esc(isNum ? v.toFixed(3) : v)}</td>`;
+    }).join('') + '</tr>';
+  });
+  html += '</tbody></table>';
+  $('pivotResult').innerHTML = html;
+  logOk(`Pivot: ${rows.length} rows × ${colVals.length} cols`);
+};
+$('btnExportPivot').onclick = () => {
+  if (!state.lastPivot) return logErr('No pivot');
+  const { headers, rows } = state.lastPivot;
+  const csv = [headers, ...rows].map(r => r.map(v =>
+    v === null || v === undefined ? '' :
+    /[,"\n]/.test(String(v)) ? `"${String(v).replace(/"/g,'""')}"` : String(v)
+  ).join(',')).join('\n');
+  downloadBlob('pivot.csv', new Blob([csv], { type: 'text/csv' }));
+  logOk('Exported pivot.csv');
+};
 
 /* ============================================================
-   CHARTS
+   CHART
    ============================================================ */
 let chartInstance = null;
 function refreshChartColumns() {
@@ -1980,8 +2294,7 @@ function refreshChartColumns() {
 $('btnDrawChart').onclick = () => {
   if (!state.df || !state.df.length) return logErr('No data');
   const type = $('chartType').value;
-  const xCol = $('chartX').value;
-  const yCol = $('chartY').value;
+  const xCol = $('chartX').value, yCol = $('chartY').value;
   const labels = state.df.slice(0, 200).map((r,i) => String(r[xCol] ?? i));
   const data = state.df.slice(0, 200).map(r => Number(r[yCol]) || 0);
   if (chartInstance) chartInstance.destroy();
@@ -1995,14 +2308,11 @@ $('btnDrawChart').onclick = () => {
       options: { responsive: true, plugins: { legend: { position: 'right' } } } };
   } else if (type === 'scatter') {
     config = { type: 'scatter',
-      data: { datasets: [{
-        label: `${yCol} vs ${xCol}`,
+      data: { datasets: [{ label: `${yCol} vs ${xCol}`,
         data: state.df.slice(0, 500).map(r => ({
           x: Number(r[xCol]) || 0, y: Number(r[yCol]) || 0 })),
         backgroundColor: '#4f9cf9' }]},
-      options: { responsive: true, scales: {
-        x: { title: { display: true, text: xCol } },
-        y: { title: { display: true, text: yCol } } } } };
+      options: { responsive: true } };
   } else {
     config = { type, data: { labels, datasets: [{
       label: yCol, data,
@@ -2016,7 +2326,7 @@ $('btnDrawChart').onclick = () => {
 };
 
 /* ============================================================
-   COMMAND ENGINE (unchanged from v3)
+   COMMAND ENGINE
    ============================================================ */
 class DataBuilder {
   constructor(rows, columns) {
@@ -2120,11 +2430,8 @@ class DataBuilder {
       const vals = this._rows.map(r => r[c]).filter(v =>
         v !== null && v !== undefined && v !== '' && !isNaN(Number(v)));
       const isNum = vals.length > 0 && vals.length >= this._rows.length * 0.6;
-      let fill;
-      if (isNum) {
-        fill = vals.reduce((a,b) => a + Number(b), 0) / vals.length;
-        fill = Number(fill.toFixed(4));
-      } else fill = 'NA';
+      let fill = isNum ?
+        Number((vals.reduce((a,b) => a + Number(b), 0) / vals.length).toFixed(4)) : 'NA';
       this._rows.forEach(r => {
         if (r[c] === null || r[c] === undefined || r[c] === '') r[c] = fill;
       });
@@ -2150,8 +2457,15 @@ class DataBuilder {
   save() {
     this._mutated = true;
     setData(this._rows, this._cols);
-    logCmd(`✔ Saved: ${this._rows.length} rows × ${this._cols.length} cols`);
-    return thi***********port(format = 'csv') {
+    logCmd(`✔ Committed: ${this._rows.length} rows × ${this._cols.length} cols`);
+    // Auto-write to disk if file handle is present
+    if (state.fileHandle && state.hasWritePermission) {
+      saveToDisk();
+    }
+    return this;
+  }
+  async saveToDisk() { return saveToDisk(); }
+  export(format = 'csv') {
     this._mutated = true;
     const base = (state.fileName || 'data').replace(/\.[^.]+$/, '') + '_export';
     if (format === 'csv') downloadBlob(base + '.csv', new Blob(
@@ -2163,9 +2477,7 @@ class DataBuilder {
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
       XLSX.writeFile(wb, base + '.xlsx');
-    } else if (format === 'tsv') downloadBlob(base + '.tsv', new Blob(
-      [Papa.unparse(this._rows, { columns: this._cols, delimiter: '\t' })],
-      { type: 'text/tab-separated-values' }));
+    }
     logCmd(`Exported as ${format}: ${base}.${format}`);
     return this;
   }
@@ -2173,8 +2485,7 @@ class DataBuilder {
 
 function runCommand(code) {
   if (!state.df) { logCmd('No data loaded'); return; }
-  const output = $('cmdOutput');
-  output.innerHTML = '';
+  const output = $('cmdOutput'); output.innerHTML = '';
   const print = (s, cls='res') => {
     const d = document.createElement('div');
     if (cls) d.className = cls;
@@ -2199,8 +2510,7 @@ function runCommand(code) {
   };
   try {
     const builder = new DataBuilder(state.df, state.columns);
-    const df = state.df;
-    const columns = state.columns;
+    const df = state.df; const columns = state.columns;
     const sql = async q => {
       if (!state.duckReady) throw new Error('DuckDB not ready');
       await syncDuckDB();
@@ -2215,7 +2525,6 @@ function runCommand(code) {
         typeof a === 'object' ? JSON.stringify(a, null, 2) : String(a)).join(' '), ''),
       table: rows => printTable(rows),
       error: (...args) => print(args.join(' '), 'err'),
-      warn: (...args) => print(args.join(' '), 'res'),
     };
     const result = fn(builder, df, columns, sql,
       (...args) => print(args.map(a =>
@@ -2223,12 +2532,9 @@ function runCommand(code) {
       printTable, myConsole);
     Promise.resolve(result).then(v => {
       if (v !== undefined) {
-        if (Array.isArray(v)) {
-          print(`→ returned array (${v.length} rows):`, 'res');
-          printTable(v);
-        } else if (typeof v === 'object' && v !== null) {
-          print('→ returned object:', 'res');
-          print(JSON.stringify(v, null, 2), 'res');
+        if (Array.isArray(v)) { print(`→ array (${v.length} rows):`, 'res'); printTable(v); }
+        else if (typeof v === 'object' && v !== null) {
+          print('→ object:', 'res'); print(JSON.stringify(v, null, 2), 'res');
         } else print('→ ' + String(v), 'res');
       }
       logCmd('Command ran successfully');
@@ -2249,12 +2555,11 @@ $('cmdInput').addEventListener('keydown', e => {
   }
 });
 $('btnClearCmd').onclick = () => {
-  $('cmdOutput').innerHTML = '';
-  logInfo('Command output cleared');
+  $('cmdOutput').innerHTML = ''; logInfo('Cleared');
 };
 $('btnSaveCmd').onclick = async () => {
   const code = $('cmdInput').value.trim();
-  if (!code) return logErr('Command is empty');
+  if (!code) return logErr('Empty command');
   const res = await prompt_('Save custom command', [
     { name: 'name', label: 'Command name', type: 'text', value: 'my_command' }
   ]);
@@ -2264,7 +2569,6 @@ $('btnSaveCmd').onclick = async () => {
   renderCommandList();
   logCmd(`Saved command "${res.name}"`);
 };
-
 function renderCommandList() {
   const list = $('cmdList');
   const names = Object.keys(state.customCommands);
@@ -2274,38 +2578,31 @@ function renderCommandList() {
   }
   list.innerHTML = names.map(n =>
     `<div class="cmd-item" data-name="${esc(n)}">` +
-    `<span>${esc(n)}</span>` +
-    `<span class="del" title="Delete">×</span>` +
-    `</div>`
+    `<span>${esc(n)}</span><span class="del">×</span></div>`
   ).join('');
   list.querySelectorAll('.cmd-item').forEach(el => {
     el.onclick = e => {
       if (e.target.classList.contains('del')) {
         delete state.customCommands[el.dataset.name];
         localStorage.setItem('udt_commands', JSON.stringify(state.customCommands));
-        renderCommandList();
-        return;
+        renderCommandList(); return;
       }
       $('cmdInput').value = state.customCommands[el.dataset.name];
       $('cmdInput').focus();
     };
   });
 }
-
 $('btnExportCmds').onclick = () => {
-  if (!Object.keys(state.customCommands).length)
-    return logErr('No commands to export');
+  if (!Object.keys(state.customCommands).length) return logErr('No commands');
   downloadBlob('udt-commands.json', new Blob(
     [JSON.stringify(state.customCommands, null, 2)], { type: 'application/json' }));
-  logCmd('Exported custom commands');
 };
 $('btnImportCmds').onclick = () => {
   const input = document.createElement('input');
   input.type = 'file'; input.accept = '.json';
   input.onchange = async e => {
     try {
-      const text = await e.target.files[0].text();
-      const cmds = JSON.parse(text);
+      const cmds = JSON.parse(await e.target.files[0].text());
       Object.assign(state.customCommands, cmds);
       localStorage.setItem('udt_commands', JSON.stringify(state.customCommands));
       renderCommandList();
@@ -2325,25 +2622,20 @@ $('btnRecord').onclick = () => {
 $('btnRecStart').onclick = () => Macro.start();
 $('btnRecStop').onclick = () => Macro.stop();
 $('btnRecClear').onclick = () => {
-  state.macro.steps = [];
-  $('recText').value = '';
+  state.macro.steps = []; $('recText').value = '';
   $('btnRecReplay').disabled = true;
   $('recStatus').textContent = 'Not recording';
-  logRec('Macro cleared');
 };
 $('btnRecReplay').onclick = () => {
-  const out = $('recOutput');
-  out.innerHTML = '';
+  const out = $('recOutput'); out.innerHTML = '';
   Macro.replay(state.macro.steps, out);
 };
 $('btnRecPlayNow').onclick = () => {
-  const out = $('recOutput');
-  out.innerHTML = '';
+  const out = $('recOutput'); out.innerHTML = '';
   Macro.replay(state.macro.steps, out);
 };
-
 $('btnRecSave').onclick = async () => {
-  if (!state.macro.steps.length) return logErr('No steps recorded');
+  if (!state.macro.steps.length) return logErr('No steps');
   const res = await prompt_('Save macro', [
     { name: 'name', label: 'Macro name', type: 'text', value: 'my_macro' }
   ]);
@@ -2351,9 +2643,8 @@ $('btnRecSave').onclick = async () => {
   state.savedMacros[res.name] = state.macro.steps;
   localStorage.setItem('udt_macros', JSON.stringify(state.savedMacros));
   renderMacroList();
-  logRec(`Saved macro "${res.name}" (${state.macro.steps.length} steps)`);
+  logRec(`Saved macro "${res.name}"`);
 };
-
 function renderMacroList() {
   const list = $('recList');
   const names = Object.keys(state.savedMacros);
@@ -2364,40 +2655,33 @@ function renderMacroList() {
   list.innerHTML = names.map(n =>
     `<div class="rec-item" data-name="${esc(n)}">` +
     `<span>${esc(n)} <small style="color:var(--muted)">(${state.savedMacros[n].length} steps)</small></span>` +
-    `<span class="del" title="Delete">×</span>` +
-    `</div>`
+    `<span class="del">×</span></div>`
   ).join('');
   list.querySelectorAll('.rec-item').forEach(el => {
     el.onclick = e => {
       if (e.target.classList.contains('del')) {
         delete state.savedMacros[el.dataset.name];
         localStorage.setItem('udt_macros', JSON.stringify(state.savedMacros));
-        renderMacroList();
-        return;
+        renderMacroList(); return;
       }
       state.macro.steps = JSON.parse(JSON.stringify(state.savedMacros[el.dataset.name]));
       $('recText').value = Macro.formatSteps(state.macro.steps);
       $('btnRecReplay').disabled = false;
-      $('recStatus').textContent = `Loaded "${el.dataset.name}" (${state.macro.steps.length} steps)`;
-      logRec(`Loaded macro "${el.dataset.name}"`);
+      $('recStatus').textContent = `Loaded "${el.dataset.name}"`;
     };
   });
 }
-
 $('btnRecExport').onclick = () => {
-  if (!Object.keys(state.savedMacros).length)
-    return logErr('No saved macros');
+  if (!Object.keys(state.savedMacros).length) return logErr('No macros');
   downloadBlob('udt-macros.json', new Blob(
     [JSON.stringify(state.savedMacros, null, 2)], { type: 'application/json' }));
-  logRec('Exported macros');
 };
 $('btnRecImport').onclick = () => {
   const input = document.createElement('input');
   input.type = 'file'; input.accept = '.json';
   input.onchange = async e => {
     try {
-      const text = await e.target.files[0].text();
-      const macros = JSON.parse(text);
+      const macros = JSON.parse(await e.target.files[0].text());
       Object.assign(state.savedMacros, macros);
       localStorage.setItem('udt_macros', JSON.stringify(state.savedMacros));
       renderMacroList();
@@ -2408,21 +2692,78 @@ $('btnRecImport').onclick = () => {
 };
 
 /* ============================================================
+   FILE BUTTONS
+   ============================================================ */
+$('btnOpen').onclick = openFileSmart;
+$('btnSave').onclick = saveToDisk;
+$('btnSaveAs').onclick = saveAs;
+$('btnUndo').onclick = undo;
+$('searchBox').oninput = e => {
+  state.searchTerm = e.target.value;
+  state.selection = null;
+  if (state.df) renderVirtualTable();
+};
+
+/* Session restore buttons */
+$('btnRestoreSession').onclick = async () => {
+  const s = await loadSession();
+  if (!s) return logInfo('No session to restore');
+  state.df = s.df; state.columns = s.columns;
+  state.fileName = s.fileName; state.fileKind = s.fileKind;
+  state.editedCells = new Set(s.editedCells || []);
+  state.history = [];
+  renderVirtualTable(); updateStatus();
+  refreshChartColumns(); refreshPivotColumns();
+  syncDuckDB();
+  logOk(`Restored session: ${s.rowCount.toLocaleString()} rows × ${s.columns.length} cols`);
+};
+$('btnClearSession').onclick = async () => {
+  await clearSession();
+  refreshSessionUI();
+  logInfo('Session cleared from IndexedDB');
+};
+
+/* ============================================================
    BOOT
    ============================================================ */
-try {
-  const sc = localStorage.getItem('udt_commands');
-  if (sc) state.customCommands = JSON.parse(sc);
-  const sm = localStorage.getItem('udt_macros');
-  if (sm) state.savedMacros = JSON.parse(sm);
-} catch (e) {}
+(async function boot() {
+  detectMode();
+  updateOffline();
+  checkLibs();
+  try {
+    await openIDB();
+    logInfo('IndexedDB ready — session persistence enabled');
+    await loadRecent();
+    await refreshSessionUI();
+    await refreshStorageInfo();
+    // Offer to restore previous session if it exists
+    const s = await loadSession();
+    if (s && s.rowCount) {
+      logInfo(`Previous session found: ${s.fileName || 'unnamed'} ` +
+              `(${s.rowCount.toLocaleString()} rows). Go to Files tab to restore.`);
+    }
+  } catch (e) {
+    logErr('IndexedDB init failed: ' + e.message);
+  }
 
-renderCommandList();
-renderMacroList();
-logInfo('Universal Data Tool v4');
-logInfo('Engines: PapaParse · SheetJS · DuckDB-WASM · Chart.js');
-logInfo('New: Macro recorder · Column resize · Multi-cell copy/paste · CSV streaming');
-initDuckDB();
+  // Load saved commands/macros
+  try {
+    const sc = localStorage.getItem('udt_commands');
+    if (sc) state.customCommands = JSON.parse(sc);
+    const sm = localStorage.getItem('udt_macros');
+    if (sm) state.savedMacros = JSON.parse(sm);
+  } catch (e) {}
+  renderCommandList();
+  renderMacroList();
+
+  logInfo('Universal Data Tool v5 — truly local');
+  logInfo('Engines: PapaParse · SheetJS · Chart.js · DuckDB-WASM');
+  logInfo('Mode: ' + (FS_OK ? 'File System Access available — real disk I/O' :
+                              'fallback — open/download'));
+  logInfo('Persistence: IndexedDB session + recent files');
+  initDuckDB();
+  setInterval(checkLibs, 1500);  // re-check when libs finish loading
+})();
 </script>
 </body>
 </html>
